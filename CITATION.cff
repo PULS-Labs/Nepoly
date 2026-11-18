@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use NePoly in published research, please cite the accompanying manuscript and software release."
+title: "NePoly: Block-Reduced Multigraph Topology Analysis for Crosslinked Polymer Networks"
+version: "1.0.0"
+license: MIT
+authors:
+  - family-names: Pahi
+    given-names: Sampanna
+  - family-names: Wick
+    given-names: Christian R.
+  - family-names: Smith
+    given-names: Ana-Sunčana
+preferred-citation:
+  type: article
+  title: "Reaction Pathway Controls the Topology of a Polymer Network"
+  authors:
+    - family-names: Pahi
+      given-names: Sampanna
+    - family-names: Wick
+      given-names: Christian R.
+    - family-names: Smith
+      given-names: Ana-Sunčana
+  journal: "Macromolecules"
+  year: 2026
