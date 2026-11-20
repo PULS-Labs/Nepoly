@@ -13,7 +13,7 @@ import networkx as nx
 from nepoly import __version__
 from nepoly.blocks import build_block_library_from_snapshot, save_block_library
 from nepoly.bridges import analyze_bridges, cumulative_bridge_exposure
-from nepoly.cycles import analyze_cycles
+from nepoly.cycles import analyze_cycles, compute_strand_periodic_shifts
 from nepoly.graph import build_reduced_multigraph
 from nepoly.io import load_snapshot
 from nepoly.stages import extract_assembly_stages
@@ -59,7 +59,14 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         allow_pickle=args.allow_pickle,
     )
     mg = reduced.graph
-    bridge_res = analyze_bridges(mg)
+    shifts = (
+        compute_strand_periodic_shifts(snapshot, mg)
+        if (not args.no_zero_winding or not args.periodic_graph_bridges)
+        else None
+    )
+    bridge_res = analyze_bridges(
+        mg, shifts=None if args.periodic_graph_bridges else shifts
+    )
 
     degrees = [deg for _, deg in mg.degree()]
     max_deg = max(degrees) if degrees else 0
@@ -82,8 +89,10 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         cyc_summary, retained_cycles = analyze_cycles(
             mg,
             snapshot=snapshot if not args.no_zero_winding else None,
+            shifts=shifts if not args.no_zero_winding else None,
             max_junctions=args.max_junctions,
             zero_winding_only=not args.no_zero_winding,
+            lifted_isometry=not args.periodic_graph_isometry,
             large_loop_min_bonds=args.large_loop_min,
             large_loop_max_bonds=args.large_loop_max,
         )
@@ -165,6 +174,9 @@ def _cmd_stages(args: argparse.Namespace) -> int:
         max_degree_key=args.max_degree_col,
         wic_count_key=args.wic_col,
         bridge_count_key=args.bridge_col,
+        loop_junctions_key=args.loop_junctions_col,
+        bridge_junctions_key=args.bridge_junctions_col,
+        chi_C_rule=args.chi_c_rule,
     )
     payload = stages.to_dict()
     if args.segment_length_col and all(args.segment_length_col in r for r in rows):
@@ -236,9 +248,19 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable periodic zero-winding filtering of cycles.",
     )
+    p_analyze.add_argument(
+        "--periodic-graph-bridges",
+        action="store_true",
+        help="Legacy v1.0.0: compute bridges on the folded periodic graph instead of the unwrapped network.",
+    )
+    p_analyze.add_argument(
+        "--periodic-graph-isometry",
+        action="store_true",
+        help="Legacy v1.0.0: test WIC shortest paths on the folded periodic graph without lifted same-image re-check.",
+    )
     p_analyze.add_argument("--bridges-only", action="store_true", help="Skip cycle enumeration.")
     p_analyze.add_argument("--large-loop-min", type=int, default=300)
-    p_analyze.add_argument("--large-loop-max", type=int, default=500)
+    p_analyze.add_argument("--large-loop-max", type=int, default=None)
     p_analyze.add_argument("--allow-triclinic", action="store_true")
     p_analyze.add_argument("-o", "--output-dir", type=Path, default=None, help="Directory for CSV/JSON outputs.")
     p_analyze.set_defaults(func=_cmd_analyze)
@@ -252,6 +274,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_stages.add_argument("--max-degree-col", default="max_junction_degree")
     p_stages.add_argument("--wic-col", default="n_wic_zero_winding")
     p_stages.add_argument("--bridge-col", default="parallel_aware_bridge_edges")
+    p_stages.add_argument("--loop-junctions-col", default="n_junctions_on_loops")
+    p_stages.add_argument("--bridge-junctions-col", default="n_junctions_on_bridges")
+    p_stages.add_argument(
+        "--chi-c-rule",
+        choices=("loop_crossover", "bridge_peak"),
+        default="loop_crossover",
+        help="Rule for chi_C: loop-vs-bridge amine crossover (default) or legacy bridge_peak.",
+    )
     p_stages.add_argument("--segment-length-col", default="mean_bridge_segment_length_bonds")
     p_stages.add_argument("-o", "--output", type=Path, default=None)
     p_stages.set_defaults(func=_cmd_stages)

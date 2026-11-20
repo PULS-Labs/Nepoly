@@ -13,8 +13,9 @@ their constituent covalent-bond strand lengths (``strand_length_bonds``).
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
-from typing import Iterable, List, Sequence, Tuple
+from typing import Dict, Iterable, List, Mapping, Sequence, Tuple
 
 import networkx as nx
 import numpy as np
@@ -61,6 +62,14 @@ class BridgeAnalysis:
     def mean_edge_length(self) -> float:
         return float(np.mean(self.edge_lengths_bonds)) if self.edge_lengths_bonds else 0.0
 
+    @property
+    def n_junctions_on_bridges(self) -> int:
+        nodes: set[int] = set()
+        for u, v, _, _ in self.bridge_edges:
+            nodes.add(int(u))
+            nodes.add(int(v))
+        return len(nodes)
+
     def to_dict(self) -> dict[str, float | int]:
         return {
             "physical_strand_edges": self.total_strand_edges,
@@ -69,6 +78,7 @@ class BridgeAnalysis:
             "parallel_aware_bridge_edges": self.n_bridge_edges,
             "parallel_aware_bridge_fraction": self.bridge_fraction,
             "parallel_aware_bridge_segments": self.n_bridge_segments,
+            "n_junctions_on_bridges": self.n_junctions_on_bridges,
             "mean_bridge_segment_length_bonds": self.mean_segment_length,
             "median_bridge_segment_length_bonds": self.median_segment_length,
             "max_bridge_segment_length_bonds": self.max_segment_length,
@@ -147,10 +157,168 @@ def maximal_bridge_segment_lengths(
     return lengths
 
 
-def analyze_bridges(multigraph: nx.MultiGraph) -> BridgeAnalysis:
-    """Compute parallel-aware bridge edges and maximal bridge-segment statistics."""
+def _clean_hnf(vectors: Iterable[Tuple[int, int, int]]) -> List[List[int]]:
+    """Compute an upper-triangular integer Hermite Normal Form basis for Z^3."""
 
-    bridge_edges, projected_pairs, invalidated_pairs = find_parallel_aware_bridges(multigraph)
+    rows = [list(map(int, r)) for r in vectors if any(r)]
+    out: List[List[int]] = []
+    for col in range(3):
+        while True:
+            nz = [i for i, r in enumerate(rows) if r[col] != 0]
+            if not nz:
+                break
+            piv_i = min(nz, key=lambda i: abs(rows[i][col]))
+            piv = rows[piv_i]
+            if piv[col] < 0:
+                piv = [-v for v in piv]
+                rows[piv_i] = piv
+            for i in nz:
+                if i == piv_i:
+                    continue
+                q = rows[i][col] // piv[col]
+                rows[i] = [rows[i][k] - q * piv[k] for k in range(3)]
+            if len(nz) == 1:
+                out.append(rows.pop(piv_i))
+                break
+    return out
+
+
+def _in_lattice(basis: Sequence[Sequence[int]], vec: Tuple[int, int, int]) -> bool:
+    """Return True iff integer 3-vector ``vec`` lies in the Z-span of ``basis``."""
+
+    x, y, z = int(vec[0]), int(vec[1]), int(vec[2])
+    for b in basis:
+        if b[0] != 0:
+            if x % b[0] != 0:
+                return False
+            q = x // b[0]
+            x, y, z = x - q * b[0], y - q * b[1], z - q * b[2]
+        elif b[1] != 0:
+            if x != 0 or y % b[1] != 0:
+                return False
+            q = y // b[1]
+            y, z = y - q * b[1], z - q * b[2]
+        elif b[2] != 0:
+            if x != 0 or y != 0 or z % b[2] != 0:
+                return False
+            q = z // b[2]
+            z = z - q * b[2]
+    return x == 0 and y == 0 and z == 0
+
+
+def find_unwrapped_bridges(
+    multigraph: nx.MultiGraph,
+    shifts: Mapping[str, Tuple[int, int, int]],
+) -> Tuple[List[Tuple[int, int, object, dict]], set[Tuple[int, int]], set[Tuple[int, int]]]:
+    """Identify real-space bridges in the periodic-unwrapped infinite network.
+
+    A strand ``e`` connecting ``(u, 0)`` to ``(v, s_e)`` is a real-space bridge iff
+    removing ``e`` disconnects ``(u, 0)`` from ``(v, s_e)`` in the lifted network
+    (tested exactly via the Z^3 fundamental-cycle lattice of ``G \\ {e}``).
+    """
+
+    folded_edges, projected_pairs, invalidated_pairs = find_parallel_aware_bridges(multigraph)
+    folded_keys = {str(k) for _, _, k, _ in folded_edges}
+
+    adj: Dict[int, List[Tuple[int, str, Tuple[int, int, int]]]] = {
+        int(u): [] for u in multigraph.nodes()
+    }
+    edges: List[Tuple[int, int, str, Tuple[int, int, int], dict]] = []
+    pair_shifts: Dict[Tuple[int, int, Tuple[int, int, int]], int] = {}
+
+    for u, v, key, attrs in multigraph.edges(keys=True, data=True):
+        iu, iv, k = int(u), int(v), str(key)
+        sx, sy, sz = shifts[k]
+        s_uv = (sx, sy, sz) if iu <= iv else (-sx, -sy, -sz)
+        s_vu = (-s_uv[0], -s_uv[1], -s_uv[2])
+        adj[iu].append((iv, k, s_uv))
+        adj[iv].append((iu, k, s_vu))
+        edges.append((iu, iv, k, s_uv, dict(attrs)))
+        lo, hi = canonical_bond(iu, iv)
+        s_can = s_uv if iu <= iv else (-s_uv[0], -s_uv[1], -s_uv[2])
+        pair_shifts[(lo, hi, s_can)] = pair_shifts.get((lo, hi, s_can), 0) + 1
+
+    # Pre-screen connected components: skip any component with zero wrapping cycles
+    comp_id: Dict[int, int] = {}
+    comp_wraps: Dict[int, bool] = {}
+    cid = 0
+    for start in adj:
+        if start in comp_id:
+            continue
+        pos = {start: (0, 0, 0)}
+        q = deque([start])
+        tree_edges: set[str] = set()
+        wraps = False
+        while q:
+            cur = q.popleft()
+            comp_id[cur] = cid
+            cx, cy, cz = pos[cur]
+            for nxt, nk, (sx, sy, sz) in adj[cur]:
+                if nxt not in pos:
+                    pos[nxt] = (cx + sx, cy + sy, cz + sz)
+                    tree_edges.add(nk)
+                    q.append(nxt)
+                elif nk not in tree_edges:
+                    nx_, ny_, nz_ = pos[nxt]
+                    if (cx + sx - nx_, cy + sy - ny_, cz + sz - nz_) != (0, 0, 0):
+                        wraps = True
+        comp_wraps[cid] = wraps
+        cid += 1
+
+    bridge_edges = list(folded_edges)
+    for iu, iv, k, s_uv, attrs in edges:
+        if k in folded_keys or not comp_wraps[comp_id[iu]]:
+            continue
+        lo, hi = canonical_bond(iu, iv)
+        s_can = s_uv if iu <= iv else (-s_uv[0], -s_uv[1], -s_uv[2])
+        if pair_shifts[(lo, hi, s_can)] >= 2:
+            continue
+
+        pos = {iu: (0, 0, 0)}
+        q = deque([iu])
+        tree_edges = set()
+        cycle_vecs: List[Tuple[int, int, int]] = []
+        while q:
+            cur = q.popleft()
+            cx, cy, cz = pos[cur]
+            for nxt, nk, (sx, sy, sz) in adj[cur]:
+                if nk == k:
+                    continue
+                if nxt not in pos:
+                    pos[nxt] = (cx + sx, cy + sy, cz + sz)
+                    tree_edges.add(nk)
+                    q.append(nxt)
+                elif nk not in tree_edges:
+                    nx_, ny_, nz_ = pos[nxt]
+                    dv = (cx + sx - nx_, cy + sy - ny_, cz + sz - nz_)
+                    if dv != (0, 0, 0):
+                        cycle_vecs.append(dv)
+        if iv not in pos:
+            bridge_edges.append((iu, iv, k, attrs))
+        else:
+            basis = _clean_hnf(cycle_vecs)
+            target = (s_uv[0] - pos[iv][0], s_uv[1] - pos[iv][1], s_uv[2] - pos[iv][2])
+            if not _in_lattice(basis, target):
+                bridge_edges.append((iu, iv, k, attrs))
+
+    return bridge_edges, projected_pairs, invalidated_pairs
+
+
+def analyze_bridges(
+    multigraph: nx.MultiGraph,
+    *,
+    shifts: Mapping[str, Tuple[int, int, int]] | None = None,
+) -> BridgeAnalysis:
+    """Compute parallel-aware bridge edges and maximal bridge-segment statistics.
+
+    When ``shifts`` is provided, bridges are evaluated on the periodic-unwrapped
+    infinite network rather than the folded periodic graph.
+    """
+
+    if shifts is not None:
+        bridge_edges, projected_pairs, invalidated_pairs = find_unwrapped_bridges(multigraph, shifts)
+    else:
+        bridge_edges, projected_pairs, invalidated_pairs = find_parallel_aware_bridges(multigraph)
     segment_lengths = maximal_bridge_segment_lengths(bridge_edges)
     edge_lengths = [int(attrs.get("strand_length_bonds", 1)) for _, _, _, attrs in bridge_edges]
     return BridgeAnalysis(

@@ -199,11 +199,12 @@ def test_zero_winding_orientation_invariance_and_box_crossing() -> None:
 
 def test_assembly_stages() -> None:
     traj = [
-        {"cure": 0.05, "max_junction_degree": 2, "n_wic_zero_winding": 0, "parallel_aware_bridge_edges": 10},
-        {"cure": 0.20, "max_junction_degree": 3, "n_wic_zero_winding": 0, "parallel_aware_bridge_edges": 40},
-        {"cure": 0.45, "max_junction_degree": 4, "n_wic_zero_winding": 2, "parallel_aware_bridge_edges": 90},
-        {"cure": 0.75, "max_junction_degree": 4, "n_wic_zero_winding": 30, "parallel_aware_bridge_edges": 120},
-        {"cure": 0.90, "max_junction_degree": 4, "n_wic_zero_winding": 80, "parallel_aware_bridge_edges": 60},
+        {"cure": 0.05, "max_junction_degree": 2, "n_wic_zero_winding": 0, "parallel_aware_bridge_edges": 10, "n_junctions_on_loops": 0, "n_junctions_on_bridges": 20},
+        {"cure": 0.20, "max_junction_degree": 3, "n_wic_zero_winding": 0, "parallel_aware_bridge_edges": 40, "n_junctions_on_loops": 0, "n_junctions_on_bridges": 50},
+        {"cure": 0.45, "max_junction_degree": 4, "n_wic_zero_winding": 2, "parallel_aware_bridge_edges": 90, "n_junctions_on_loops": 6, "n_junctions_on_bridges": 100},
+        {"cure": 0.60, "max_junction_degree": 4, "n_wic_zero_winding": 20, "parallel_aware_bridge_edges": 120, "n_junctions_on_loops": 60, "n_junctions_on_bridges": 110},
+        {"cure": 0.75, "max_junction_degree": 4, "n_wic_zero_winding": 45, "parallel_aware_bridge_edges": 80, "n_junctions_on_loops": 130, "n_junctions_on_bridges": 90},
+        {"cure": 0.90, "max_junction_degree": 4, "n_wic_zero_winding": 80, "parallel_aware_bridge_edges": 40, "n_junctions_on_loops": 180, "n_junctions_on_bridges": 50},
     ]
     stages = extract_assembly_stages(traj)
     assert stages.chi_B == pytest.approx(0.20)
@@ -211,6 +212,42 @@ def test_assembly_stages() -> None:
     assert stages.chi_C == pytest.approx(0.75)
     assert stages.stage_I_fraction == pytest.approx(0.20 / 0.90)
     assert stages.stage_IV_fraction == pytest.approx(0.15 / 0.90)
+
+    legacy = extract_assembly_stages(traj, chi_C_rule="bridge_peak")
+    assert legacy.chi_C == pytest.approx(0.60)
+
+
+def test_unwrapped_bridges_and_lifted_wic_rescue() -> None:
+    # 1) Wrapping triangle: 0 folded bridges -> 3 unwrapped real-space bridges
+    toy = nx.MultiGraph()
+    toy.add_edge(1, 2, key="a", strand_length_bonds=10, atom_path=[1, 2], bond_path=[(1, 2)])
+    toy.add_edge(2, 3, key="b", strand_length_bonds=10, atom_path=[2, 3], bond_path=[(2, 3)])
+    toy.add_edge(1, 3, key="c", strand_length_bonds=10, atom_path=[1, 3], bond_path=[(1, 3)])
+    shifts = {"a": (0, 0, 0), "b": (0, 0, 0), "c": (1, 0, 0)}
+    assert analyze_bridges(toy).n_bridge_edges == 0
+    assert analyze_bridges(toy, shifts=shifts).n_bridge_edges == 3
+
+    # 2) Zero-winding 4-cycle (1-2-3-4-1, side weights=10 => d_C(1,3)=20),
+    #    plus a shortcut 1->3 of weight 5 ONLY to periodic image (+1,0,0).
+    #    Folded Dijkstra sees d_G(1,3)=5 < 20 (rejects); lifted check sees (3,(0,0,0)) has no shortcut (rescues!).
+    mg = nx.MultiGraph()
+    mg.add_edge(1, 2, key="e12", strand_length_bonds=10, atom_path=[1, 2], bond_path=[(1, 2)])
+    mg.add_edge(2, 3, key="e23", strand_length_bonds=10, atom_path=[2, 3], bond_path=[(2, 3)])
+    mg.add_edge(3, 4, key="e34", strand_length_bonds=10, atom_path=[3, 4], bond_path=[(3, 4)])
+    mg.add_edge(4, 1, key="e41", strand_length_bonds=10, atom_path=[4, 1], bond_path=[(4, 1)])
+    mg.add_edge(1, 3, key="e13_wrap", strand_length_bonds=5, atom_path=[1, 3], bond_path=[(1, 3)])
+    # Add another node 5 to make 1-2-3-4-1 chordless on simple? Wait: e13_wrap is an edge (1,3) on simple!
+    # Instead, route the wrapping shortcut through node 5: 1 -> 5 (w=2, shift=(1,0,0)), 5 -> 3 (w=3, shift=(0,0,0))
+    mg.remove_edge(1, 3, key="e13_wrap")
+    mg.add_edge(1, 5, key="e15", strand_length_bonds=2, atom_path=[1, 5], bond_path=[(1, 5)])
+    mg.add_edge(5, 3, key="e53", strand_length_bonds=3, atom_path=[5, 3], bond_path=[(5, 3)])
+    sh = {"e12": (0, 0, 0), "e23": (0, 0, 0), "e34": (0, 0, 0), "e41": (0, 0, 0), "e15": (1, 0, 0), "e53": (0, 0, 0)}
+
+    s_folded, _ = analyze_cycles(mg, shifts=sh, zero_winding_only=True, lifted_isometry=False)
+    s_lifted, _ = analyze_cycles(mg, shifts=sh, zero_winding_only=True, lifted_isometry=True)
+    assert s_folded.n_wic_zero_winding == 0
+    assert s_lifted.n_wic_zero_winding == 1
+    assert s_lifted.n_wic_rescued_by_lift == 1
 
 
 def test_end_to_end_toy_network_and_cli(tmp_path: Path) -> None:
@@ -231,13 +268,18 @@ def test_end_to_end_toy_network_and_cli(tmp_path: Path) -> None:
     )
     assert rc == 0
     summary = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
-    # 7 junctions, 9 strands (4 in square + 1 parallel + 2 bridges + 2 in wrapping triangle)
+    # 7 junctions, 9 strands (4 in square + 1 parallel + 2 bridges + 2 real-space bridges in wrapping triangle)
     assert summary["nodes"] == 7
     assert summary["accepted_routes"] == 9
     assert summary["parallel_endpoint_pairs"] == 1
-    assert summary["parallel_aware_bridge_edges"] == 2
-    assert summary["parallel_aware_bridge_segments"] == 1
-    assert summary["mean_bridge_segment_length_bonds"] == pytest.approx(5.0)
+    assert summary["parallel_aware_bridge_edges"] == 4
+    # Legacy periodic-graph bridges reproduces v1.0.0 count (2)
+    out_legacy = tmp_path / "toy_legacy"
+    assert cli_main([
+        "analyze", str(EXAMPLES_DIR / "toy_network.data"), "--junction-types", "8",
+        "--periodic-graph-bridges", "--bridges-only", "-o", str(out_legacy),
+    ]) == 0
+    assert json.loads((out_legacy / "summary.json").read_text(encoding="utf-8"))["parallel_aware_bridge_edges"] == 2
     # 1-2-3-4-1 (2 physical choices due to parallel edge 2-3, both zero-winding) + 1-7-2-1 (wrapping)
     assert summary["n_chordless_total"] == 3
     assert summary["n_chordless_zero_winding"] == 2

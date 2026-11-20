@@ -11,6 +11,7 @@ from nepoly.bridges import (
     analyze_bridges,
     cumulative_bridge_exposure,
     find_parallel_aware_bridges,
+    find_unwrapped_bridges,
     maximal_bridge_segment_lengths,
 )
 from nepoly.cycles import (
@@ -19,6 +20,7 @@ from nepoly.cycles import (
     all_pairs_bond_distances,
     analyze_cycles,
     compute_strand_periodic_shifts,
+    count_zero_winding_two_cycles,
     enumerate_simple_chordless_cycles,
     is_every_pair_weighted_isometric,
     iter_physical_chordless_cycles,
@@ -55,10 +57,12 @@ __all__ = [
     "build_reduced_multigraph",
     "canonical_bond",
     "compute_strand_periodic_shifts",
+    "count_zero_winding_two_cycles",
     "cumulative_bridge_exposure",
     "enumerate_simple_chordless_cycles",
     "extract_assembly_stages",
     "find_parallel_aware_bridges",
+    "find_unwrapped_bridges",
     "is_every_pair_weighted_isometric",
     "iter_physical_chordless_cycles",
     "load_block_library",
@@ -70,4 +74,4 @@ __all__ = [
     "save_block_library",
 ]
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"

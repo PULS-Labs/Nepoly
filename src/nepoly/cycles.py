@@ -20,8 +20,9 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+import heapq
 import itertools
-from typing import Dict, Iterable, Iterator, List, Sequence, Tuple
+from typing import Dict, Iterable, Iterator, List, Mapping, Sequence, Tuple
 
 import networkx as nx
 import numpy as np
@@ -41,6 +42,7 @@ class PhysicalCycle:
     contour_bonds: int
     winding_vector: Tuple[int, int, int] | None
     is_weighted_isometric: bool
+    rescued_by_lift: bool = False
 
     @property
     def n_junctions(self) -> int:
@@ -61,13 +63,17 @@ class CycleAnalysisSummary:
     n_chordless_zero_winding: int
     n_wic_total: int
     n_wic_zero_winding: int
+    n_wic_rescued_by_lift: int
     n_wic_large_zero_winding: int
+    n_two_cycles_zero_winding: int
+    n_junctions_on_loops: int
     large_loop_min_bonds: int
     large_loop_max_bonds: int | None
     mean_atomistic_bond_reuse: float
     shared_atomistic_bond_fraction: float
     mean_strand_reuse: float
     shared_strand_fraction: float
+    mean_wic_strand_reuse: float
     chordless_contour_histogram: Dict[int, int]
     wic_contour_histogram: Dict[int, int]
 
@@ -77,13 +83,17 @@ class CycleAnalysisSummary:
             "n_chordless_zero_winding": self.n_chordless_zero_winding,
             "n_wic_total": self.n_wic_total,
             "n_wic_zero_winding": self.n_wic_zero_winding,
+            "n_wic_rescued_by_lift": self.n_wic_rescued_by_lift,
             "n_wic_large_zero_winding": self.n_wic_large_zero_winding,
+            "n_two_cycles_zero_winding": self.n_two_cycles_zero_winding,
+            "n_junctions_on_loops": self.n_junctions_on_loops,
             "large_loop_min_bonds": self.large_loop_min_bonds,
             "large_loop_max_bonds": self.large_loop_max_bonds,
             "mean_atomistic_bond_reuse": self.mean_atomistic_bond_reuse,
             "shared_atomistic_bond_fraction": self.shared_atomistic_bond_fraction,
             "mean_strand_reuse": self.mean_strand_reuse,
             "shared_strand_fraction": self.shared_strand_fraction,
+            "mean_wic_strand_reuse": self.mean_wic_strand_reuse,
         }
 
 
@@ -228,12 +238,143 @@ def enumerate_simple_chordless_cycles(
     return sorted(unique, key=lambda c: (len(c), c))
 
 
+def _build_lift_adj(
+    multigraph: nx.MultiGraph,
+    shifts_by_key: Mapping[str, Tuple[int, int, int]],
+) -> Dict[int, List[Tuple[int, int, Tuple[int, int, int]]]]:
+    """Build minimum-weight lifted adjacency list for same-image shortest-path checks."""
+
+    best: Dict[Tuple[int, int, Tuple[int, int, int]], int] = {}
+    for u, v, key, attrs in multigraph.edges(keys=True, data=True):
+        iu, iv = int(u), int(v)
+        w = int(attrs["strand_length_bonds"])
+        sx, sy, sz = shifts_by_key[str(key)]
+        s_uv = (sx, sy, sz) if iu <= iv else (-sx, -sy, -sz)
+        s_vu = (-s_uv[0], -s_uv[1], -s_uv[2])
+        for a, b, s in ((iu, iv, s_uv), (iv, iu, s_vu)):
+            k = (a, b, s)
+            if k not in best or w < best[k]:
+                best[k] = w
+    adj: Dict[int, List[Tuple[int, int, Tuple[int, int, int]]]] = defaultdict(list)
+    for (a, b, s), w in best.items():
+        adj[a].append((b, w, s))
+    return adj
+
+
+def _has_same_image_shortcut(
+    adj: Mapping[int, Sequence[Tuple[int, int, Tuple[int, int, int]]]],
+    start_node: int,
+    target_node: int,
+    target_shift: Tuple[int, int, int],
+    bound_dist: float,
+    *,
+    tol: float = 1e-9,
+) -> bool:
+    """Return True iff ``(start_node, 0)`` reaches ``(target_node, target_shift)`` with weight < ``bound_dist``."""
+
+    limit = bound_dist - tol
+    pq: List[Tuple[int, int, int, int, int]] = [(0, start_node, 0, 0, 0)]
+    dist: Dict[Tuple[int, int, int, int], int] = {(start_node, 0, 0, 0): 0}
+    tx, ty, tz = target_shift
+    while pq:
+        d, u, x, y, z = heapq.heappop(pq)
+        if d >= limit:
+            return False
+        if d > dist[(u, x, y, z)]:
+            continue
+        if u == target_node and x == tx and y == ty and z == tz:
+            return True
+        for v, w, (sx, sy, sz) in adj.get(u, ()):
+            nd = d + w
+            if nd >= limit:
+                continue
+            state = (v, x + sx, y + sy, z + sz)
+            if nd < dist.get(state, 10**18):
+                dist[state] = nd
+                heapq.heappush(pq, (nd, v, state[1], state[2], state[3]))
+    return False
+
+
+def _is_lifted_weighted_isometric(
+    cycle_nodes: Sequence[int],
+    edge_weights: Sequence[int],
+    strand_keys: Sequence[str],
+    shifts_by_key: Mapping[str, Tuple[int, int, int]],
+    node_index: Dict[int, int],
+    distances: np.ndarray,
+    lift_adj: Mapping[int, Sequence[Tuple[int, int, Tuple[int, int, int]]]],
+    *,
+    tol: float = 1e-9,
+) -> bool:
+    """Re-test pairs failing folded-graph isometry against same-image lifted shortest paths."""
+
+    n = len(cycle_nodes)
+    perim = sum(edge_weights)
+    prefix = [0]
+    cshifts: List[Tuple[int, int, int]] = [(0, 0, 0)]
+    for idx in range(n):
+        u = int(cycle_nodes[idx])
+        v = int(cycle_nodes[(idx + 1) % n])
+        sx, sy, sz = shifts_by_key[strand_keys[idx]]
+        if u > v:
+            sx, sy, sz = -sx, -sy, -sz
+        if idx < n - 1:
+            prefix.append(prefix[-1] + int(edge_weights[idx]))
+            px, py, pz = cshifts[-1]
+            cshifts.append((px + sx, py + sy, pz + sz))
+
+    failing: List[Tuple[float, int, int, int]] = []
+    for i in range(n):
+        row = distances[node_index[int(cycle_nodes[i])]]
+        for j in range(i + 1, n):
+            cw = prefix[j] - prefix[i]
+            dc = cw if cw <= perim - cw else perim - cw
+            dg = float(row[node_index[int(cycle_nodes[j])]])
+            if dg < dc - tol:
+                failing.append((dg, i, j, dc))
+
+    failing.sort(key=lambda item: item[0])
+    for _, i, j, dc in failing:
+        si = cshifts[i]
+        sj = cshifts[j]
+        dshift = (sj[0] - si[0], sj[1] - si[1], sj[2] - si[2])
+        if _has_same_image_shortcut(lift_adj, int(cycle_nodes[i]), int(cycle_nodes[j]), dshift, dc, tol=tol):
+            return False
+    return True
+
+
+def count_zero_winding_two_cycles(
+    multigraph: nx.MultiGraph,
+    shifts_by_key: Mapping[str, Tuple[int, int, int]] | None = None,
+) -> int:
+    """Count 2-junction parallel-strand rings (with zero net winding when shifts are given)."""
+
+    by_pair: Dict[Tuple[int, int], List[Tuple[str, Tuple[int, int, int]]]] = defaultdict(list)
+    for u, v, key in multigraph.edges(keys=True):
+        if u == v:
+            continue
+        k = str(key)
+        sh = shifts_by_key[k] if shifts_by_key is not None else (0, 0, 0)
+        by_pair[canonical_bond(int(u), int(v))].append((k, sh))
+
+    count = 0
+    for strands in by_pair.values():
+        if len(strands) < 2:
+            continue
+        for (_, s1), (_, s2) in itertools.combinations(strands, 2):
+            if s1 == s2:
+                count += 1
+    return count
+
+
 def iter_physical_chordless_cycles(
     multigraph: nx.MultiGraph,
     *,
     snapshot: Snapshot | None = None,
+    shifts: Mapping[str, Tuple[int, int, int]] | None = None,
     max_junctions: int | None = 35,
     max_bond_box_fraction: float = 0.49,
+    lifted_isometry: bool = True,
 ) -> Iterator[PhysicalCycle]:
     """Yield physical chordless cycles (expanding parallel strands) with WIC & winding flags.
 
@@ -247,16 +388,20 @@ def iter_physical_chordless_cycles(
         computed along its ordered atomistic bond paths.
     max_junctions:
         Maximum number of junction nodes per chordless cycle (default ``35``).
+    lifted_isometry:
+        When ``True`` (default) and periodic shifts are available, re-test zero-winding
+        cycles that fail folded-graph isometry against exact same-image lifted paths.
     """
 
     simple = project_simple_graph(multigraph, selection="shortest")
     node_index, distances = all_pairs_bond_distances(simple)
 
-    shifts_by_key: Dict[str, Tuple[int, int, int]] | None = None
-    if snapshot is not None:
+    shifts_by_key: Mapping[str, Tuple[int, int, int]] | None = shifts
+    if shifts_by_key is None and snapshot is not None:
         shifts_by_key = compute_strand_periodic_shifts(
             snapshot, multigraph, max_bond_box_fraction=max_bond_box_fraction
         )
+    lift_adj = _build_lift_adj(multigraph, shifts_by_key) if (lifted_isometry and shifts_by_key is not None) else None
 
     # Group physical strand options by canonical endpoint pair (lo, hi)
     strand_options: Dict[Tuple[int, int], List[Tuple[str, int]]] = defaultdict(list)
@@ -276,6 +421,7 @@ def iter_physical_chordless_cycles(
             weights = [item[1] for item in choice]
             contour = sum(weights)
             is_wic = is_every_pair_weighted_isometric(cycle, weights, node_index, distances)
+            rescued = False
 
             winding: Tuple[int, int, int] | None = None
             if shifts_by_key is not None:
@@ -291,6 +437,12 @@ def iter_physical_chordless_cycles(
                         wy -= sy
                         wz -= sz
                 winding = (wx, wy, wz)
+                if not is_wic and lift_adj is not None and winding == (0, 0, 0):
+                    if _is_lifted_weighted_isometric(
+                        cycle, weights, keys, shifts_by_key, node_index, distances, lift_adj
+                    ):
+                        is_wic = True
+                        rescued = True
 
             yield PhysicalCycle(
                 junction_ids=cycle,
@@ -298,6 +450,7 @@ def iter_physical_chordless_cycles(
                 contour_bonds=contour,
                 winding_vector=winding,
                 is_weighted_isometric=is_wic,
+                rescued_by_lift=rescued,
             )
 
 
@@ -305,10 +458,12 @@ def analyze_cycles(
     multigraph: nx.MultiGraph,
     *,
     snapshot: Snapshot | None = None,
+    shifts: Mapping[str, Tuple[int, int, int]] | None = None,
     max_junctions: int | None = 35,
     zero_winding_only: bool = True,
+    lifted_isometry: bool = True,
     large_loop_min_bonds: int = 300,
-    large_loop_max_bonds: int | None = 500,
+    large_loop_max_bonds: int | None = None,
 ) -> Tuple[CycleAnalysisSummary, List[PhysicalCycle]]:
     """Compute chordless, WIC, zero-winding, and backbone-reuse metrics for one snapshot.
 
@@ -330,8 +485,12 @@ def analyze_cycles(
         WIC population (default ``300`` to ``500`` bonds).
     """
 
-    if zero_winding_only and snapshot is None:
-        raise ValueError("snapshot must be provided when zero_winding_only=True.")
+    if zero_winding_only and snapshot is None and shifts is None:
+        raise ValueError("snapshot or shifts must be provided when zero_winding_only=True.")
+
+    shifts_by_key = shifts
+    if shifts_by_key is None and snapshot is not None:
+        shifts_by_key = compute_strand_periodic_shifts(snapshot, multigraph)
 
     bond_paths_by_key: Dict[str, List[Tuple[int, int]]] = {
         str(key): [canonical_bond(int(a), int(b)) for a, b in attrs["bond_path"]]
@@ -342,15 +501,22 @@ def analyze_cycles(
     n_chordless_zw = 0
     n_wic_total = 0
     n_wic_zw = 0
+    n_wic_rescued = 0
     n_wic_large_zw = 0
     chordless_hist: Counter[int] = Counter()
     wic_hist: Counter[int] = Counter()
     atomistic_bond_uses: Counter[Tuple[int, int]] = Counter()
     strand_uses: Counter[str] = Counter()
+    wic_strand_uses: Counter[str] = Counter()
+    loop_junctions: set[int] = set()
     retained_cycles: List[PhysicalCycle] = []
 
     for cyc in iter_physical_chordless_cycles(
-        multigraph, snapshot=snapshot, max_junctions=max_junctions
+        multigraph,
+        snapshot=snapshot,
+        shifts=shifts_by_key,
+        max_junctions=max_junctions,
+        lifted_isometry=lifted_isometry,
     ):
         n_chordless_total += 1
         zw = True if cyc.is_zero_winding is None else cyc.is_zero_winding
@@ -360,6 +526,8 @@ def analyze_cycles(
             n_wic_total += 1
             if zw:
                 n_wic_zw += 1
+                if cyc.rescued_by_lift:
+                    n_wic_rescued += 1
 
         include = zw if zero_winding_only else True
         if not include:
@@ -367,6 +535,7 @@ def analyze_cycles(
 
         retained_cycles.append(cyc)
         chordless_hist[cyc.contour_bonds] += 1
+        loop_junctions.update(cyc.junction_ids)
         for key in cyc.strand_keys:
             strand_uses[key] += 1
             for bond in bond_paths_by_key[key]:
@@ -374,6 +543,8 @@ def analyze_cycles(
 
         if cyc.is_weighted_isometric:
             wic_hist[cyc.contour_bonds] += 1
+            for key in cyc.strand_keys:
+                wic_strand_uses[key] += 1
             in_min = cyc.contour_bonds >= large_loop_min_bonds
             in_max = large_loop_max_bonds is None or cyc.contour_bonds <= large_loop_max_bonds
             if in_min and in_max:
@@ -395,18 +566,27 @@ def analyze_cycles(
         mean_strand_reuse = 0.0
         shared_strand_frac = 0.0
 
+    mean_wic_strand_reuse = (
+        sum(wic_strand_uses.values()) / len(wic_strand_uses) if wic_strand_uses else 0.0
+    )
+    n_two_cycles_zw = count_zero_winding_two_cycles(multigraph, shifts_by_key)
+
     summary = CycleAnalysisSummary(
         n_chordless_total=n_chordless_total,
         n_chordless_zero_winding=n_chordless_zw,
         n_wic_total=n_wic_total,
         n_wic_zero_winding=n_wic_zw,
+        n_wic_rescued_by_lift=n_wic_rescued,
         n_wic_large_zero_winding=n_wic_large_zw,
+        n_two_cycles_zero_winding=n_two_cycles_zw,
+        n_junctions_on_loops=len(loop_junctions),
         large_loop_min_bonds=large_loop_min_bonds,
         large_loop_max_bonds=large_loop_max_bonds,
         mean_atomistic_bond_reuse=mean_bond_reuse,
         shared_atomistic_bond_fraction=shared_bond_frac,
         mean_strand_reuse=mean_strand_reuse,
         shared_strand_fraction=shared_strand_frac,
+        mean_wic_strand_reuse=mean_wic_strand_reuse,
         chordless_contour_histogram=dict(sorted(chordless_hist.items())),
         wic_contour_histogram=dict(sorted(wic_hist.items())),
     )
