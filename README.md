@@ -28,7 +28,7 @@ This repository accompanies the manuscript:
    - Computes atomistic backbone-bond reuse and super-edge multiplicity across retained cycles.
 
 4. **Four-Stage Assembly Boundaries (`nepoly.stages`)**
-   - Extracts $\chi_B$ (branching onset, first super node with degree $\ge 3$), $\chi_{L,5\%}$ (ensemble cyclic-redundancy onset where $f_{\mathrm{loop}} = 5\%$), and $\chi_C$ (loop-dominance crossover where $f_{\mathrm{loop}} = 50\%$) together with stage occupancy fractions.
+   - Extracts $\chi_B$ (branching onset, first super node with degree $\ge 3$), *χ*<sub>*L*,5%</sub> (ensemble cyclic-redundancy onset where $f_{\mathrm{loop}} = 5$%), and $\chi_C$ (loop-dominance crossover where $f_{\mathrm{loop}} = 50$%) together with stage occupancy fractions.
 
 ---
 
