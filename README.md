@@ -1,6 +1,6 @@
 # NePoly
 
-**NePoly** (*Network Representation of Polymers*) is a Python package for constructing block-reduced, undirected weighted multigraphs from atomistic polymer network snapshots (LAMMPS `atom_style full`) and quantifying bridge scaffolds, chordless cycles, weighted-isometric cycles (WICs), periodic zero-winding loops, and network-assembly stage boundaries.
+**NePoly** (*Network Representation of Polymers*) is a Python package for constructing block-reduced, undirected weighted multigraphs from atomistic polymer network snapshots (LAMMPS `atom_style full`) and quantifying bridge strands, chordless cycles, weighted isometric cycles (WICs), periodic zero-winding loops, and network-assembly stage boundaries.
 
 This repository accompanies the manuscript:
 
@@ -13,22 +13,22 @@ This repository accompanies the manuscript:
 1. **Block-Reduced Multigraph Construction (`nepoly.graph`, `nepoly.blocks`)**
    - Parses LAMMPS `atom_style full` snapshots (atoms, covalent bonds, orthorhombic box bounds, optional image flags).
    - Indexes uncured monomer building blocks (e.g., DGEBA and DDS) into a portable JSON block library (with opt-in support for trusted legacy `.pkl` archives).
-   - Contracts monomer interiors between portal atoms and traverses junction-to-junction (N–N) covalent strands, enforcing strict physical-strand invariants (simple atom path, simple bond path, no repeated blocks, no internal junctions, covalent bonds only, no duplicate routes).
-   - Retains distinct physical strands between the same junction pair as parallel edges in an undirected weighted `networkx.MultiGraph`, weighted by atomistic covalent-bond contour length (`strand_length_bonds`).
+   - Contracts monomer interiors between portal atoms and traverses super-node-to-super-node (N–N) backbone segments, enforcing strict physical-segment invariants (simple atom path, simple bond path, no repeated blocks, no internal super nodes, covalent bonds only, no duplicate routes).
+   - Retains distinct physical segments between the same super-node pair as parallel super edges in an undirected weighted `networkx.MultiGraph`, weighted by atomistic backbone-bond contour length (`strand_length_bonds`).
 
-2. **Parallel-Aware Bridge & Scaffold Analysis (`nepoly.bridges`)**
-   - Identifies true multigraph bridge edges (a physical strand is a bridge if and only if removing that single keyed edge disconnects the network; parallel strands are never bridges).
-   - Joins adjacent bridge edges through degree-2 vertices of the bridge-only subgraph into maximal **bridge segments** and sums their covalent-bond contour lengths.
-   - Integrates mean bridge-segment contour length over cure to compute **cumulative bridge exposure**.
+2. **Unwrapped & Parallel-Aware Bridge Strand Analysis (`nepoly.bridges`)**
+   - Identifies true real-space bridge super edges on the periodic-unwrapped infinite network via the $\mathbb{Z}^3$ fundamental-cycle Hermite normal form (as well as folded parallel-aware bridges).
+   - Joins adjacent bridge super edges through degree-2 super nodes of the bridge-only subgraph into maximal **bridge strands** and sums their backbone-bond contour lengths ($\langle L_{\mathrm{BS}} \rangle$).
+   - Integrates $\langle L_{\mathrm{BS}} \rangle(\chi)$ over cure to compute **cumulative bridge-strand exposure** ($S_{\mathrm{bridge}}^{\chi_{\mathrm{f}}}$, $S_{\mathrm{bridge}}^{\chi_{\mathrm{perc}}}$).
 
-3. **Chordless Cycles, Weighted-Isometric Cycles & Zero-Winding Filtering (`nepoly.cycles`)**
-   - Enumerates chordless (induced) cycles up to a configurable junction bound (`max_junctions`, default `35`) and expands parallel physical strands.
-   - Evaluates the weighted extension of Franzblau's shortest-path ring criterion (**weighted-isometric cycles**, WICs) using all-pairs covalent-bond shortest-path distances on the minimum-weight projection.
-   - Computes exact integer periodic winding vectors `(tx, ty, tz)` along ordered atomistic bond paths using minimum-image displacements, separating non-wrapping (`(0, 0, 0)`, including cycles that cross a box face and return) from periodic-wrapping cycles.
-   - Computes atomistic backbone-bond reuse and reduced-strand reuse across retained chordless cycles.
+3. **Chordless Cycles, Weighted Isometric Cycles & Zero-Winding Filtering (`nepoly.cycles`)**
+   - Extracts all zero-winding **weighted isometric cycles (WICs)** (including order-2 parallel rings) directly from lifted shortest-path trees (`extract_weighted_isometric_cycles`, default `max_junctions=44`, `max_half_distance=340`).
+   - Enumerates chordless (induced) cycles up to a configurable super-node bound (`max_junctions`, default `44`) and expands parallel super edges.
+   - Computes exact integer periodic winding vectors `(tx, ty, tz)` along ordered atomistic bond paths using minimum-image displacements, separating real-space (`(0, 0, 0)`) from periodic-wrapping cycles.
+   - Computes atomistic backbone-bond reuse and super-edge multiplicity across retained cycles.
 
 4. **Four-Stage Assembly Boundaries (`nepoly.stages`)**
-   - Extracts $\chi_B$ (branching onset, first junction with degree $\ge 3$), $\chi_L$ (cyclic redundancy onset, first WIC), and $\chi_C$ (closure-dominated onset, peak physical bridge count) together with stage occupancy fractions.
+   - Extracts $\chi_B$ (branching onset, first super node with degree $\ge 3$), $\chi_{L,5\%}$ (ensemble cyclic-redundancy onset where $f_{\mathrm{loop}} = 5\%$), and $\chi_C$ (loop-dominance crossover where $f_{\mathrm{loop}} = 50\%$) together with stage occupancy fractions.
 
 ---
 
@@ -37,8 +37,8 @@ This repository accompanies the manuscript:
 Requires Python $\ge 3.10$ and only three lightweight scientific dependencies (`networkx`, `numpy`, `scipy`). No C++ compiler is required.
 
 ```bash
-git clone <repository-url>
-cd nepoly
+git clone https://github.com/PULS-Labs/Nepoly.git
+cd Nepoly
 python -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
@@ -73,7 +73,8 @@ nepoly build-blocks uncured_liquid.data \
 nepoly analyze cured_snapshot.data \
   --block-library block_library.json \
   --junction-types 8 \
-  --max-junctions 35 \
+  --max-junctions 44 \
+  --wics-only \
   -o results/
 ```
 
@@ -83,30 +84,27 @@ nepoly analyze cured_snapshot.data \
 from nepoly import (
     load_snapshot,
     build_reduced_multigraph,
+    compute_strand_periodic_shifts,
     analyze_bridges,
-    analyze_cycles,
+    extract_weighted_isometric_cycles,
 )
 
 snapshot = load_snapshot("examples/toy_network.data")
 reduced = build_reduced_multigraph(snapshot, junction_atom_types=(8,))
-bridges = analyze_bridges(reduced.graph)
-cycle_summary, cycles = analyze_cycles(
-    reduced.graph,
-    snapshot=snapshot,
-    max_junctions=35,
-    zero_winding_only=True,
-)
+shifts = compute_strand_periodic_shifts(snapshot, reduced.graph)
+bridges = analyze_bridges(reduced.graph, shifts=shifts)
+wics = extract_weighted_isometric_cycles(reduced.graph, shifts=shifts, max_junctions=44)
 print(bridges.to_dict())
-print(cycle_summary.to_dict())
+print(len(wics))
 ```
 
 ---
 
 ## Methodological Notes
 
-- **Edge weight definition:** All shortest-path distances, bridge-segment lengths, and loop contour lengths in NePoly are weighted strictly by **atomistic covalent-bond count** (`strand_length_bonds`), not raw Euclidean Cartesian distances.
-- **Periodic boundary conditions:** Periodic covalent bonds are preserved as topological adjacencies in the multigraph. Periodic winding vectors are computed by walking each physical strand's ordered atomistic bond path under minimum-image convention in an **orthorhombic** simulation box (triclinic cells are rejected by default). A cycle that crosses a box face and returns has net winding `(0, 0, 0)` and is retained; only cycles with nonzero net translation are excluded by the zero-winding filter.
-- **Scope of zero-winding filter:** Consistent with the manuscript, the full periodic multigraph supplies all bridge metrics and the weighted shortest-path matrix $d_G(u, v)$ for the WIC criterion; zero-winding flags filter the resulting cycle populations rather than deleting periodic bonds from the graph.
+- **Edge weight definition:** All shortest-path distances, bridge-strand lengths ($\langle L_{\mathrm{BS}} \rangle$), and loop contour lengths ($L_L$) in NePoly are weighted strictly by **atomistic backbone-bond count** (`strand_length_bonds`), not raw Euclidean Cartesian distances.
+- **Periodic boundary conditions:** Periodic covalent bonds are preserved as topological adjacencies in the multigraph. Periodic winding vectors are computed by walking each segment's ordered atomistic bond path under minimum-image convention in an **orthorhombic** simulation box (triclinic cells are rejected by default). A cycle that crosses a box face and returns has net winding `(0, 0, 0)` and is retained; only cycles with nonzero net translation are excluded by the zero-winding filter.
+- **Unwrapped bridges & lifted WIC isometry:** Consistent with Appendix A of the manuscript, real-space bridge super edges are identified on the periodic-unwrapped infinite network via $\mathbb{Z}^3$ cycle-lattice reduction, and WIC shortest-path checks are evaluated on the periodic-lifted multigraph so periodic-image shortcuts cannot falsely eliminate real-space loops.
 - **3D Percolation:** Global 3D percolation thresholds reported in the manuscript are computed separately following Livraghi et al. (*J. Chem. Theory Comput.* 2021, 17, 6449–6457) and the PULS Group Percolation Analyzer, and are archived in the accompanying Zenodo figure-reproduction deposit.
 
 ---

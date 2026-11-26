@@ -219,7 +219,7 @@ def _canonical_cycle_tuple(nodes: Sequence[int]) -> Tuple[int, ...]:
 def enumerate_simple_chordless_cycles(
     simple_graph: nx.Graph,
     *,
-    max_junctions: int | None = 35,
+    max_junctions: int | None = 44,
 ) -> List[Tuple[int, ...]]:
     """Enumerate all chordless (induced) cycles up to ``max_junctions`` vertices.
 
@@ -372,11 +372,11 @@ def iter_physical_chordless_cycles(
     *,
     snapshot: Snapshot | None = None,
     shifts: Mapping[str, Tuple[int, int, int]] | None = None,
-    max_junctions: int | None = 35,
+    max_junctions: int | None = 44,
     max_bond_box_fraction: float = 0.49,
     lifted_isometry: bool = True,
 ) -> Iterator[PhysicalCycle]:
-    """Yield physical chordless cycles (expanding parallel strands) with WIC & winding flags.
+    """Yield physical chordless cycles (expanding parallel super edges) with WIC & winding flags.
 
     Parameters
     ----------
@@ -387,7 +387,7 @@ def iter_physical_chordless_cycles(
         annotated with its exact integer periodic winding vector ``(tx, ty, tz)``
         computed along its ordered atomistic bond paths.
     max_junctions:
-        Maximum number of junction nodes per chordless cycle (default ``35``).
+        Maximum number of super nodes per chordless cycle (default ``44``).
     lifted_isometry:
         When ``True`` (default) and periodic shifts are available, re-test zero-winding
         cycles that fail folded-graph isometry against exact same-image lifted paths.
@@ -459,7 +459,7 @@ def analyze_cycles(
     *,
     snapshot: Snapshot | None = None,
     shifts: Mapping[str, Tuple[int, int, int]] | None = None,
-    max_junctions: int | None = 35,
+    max_junctions: int | None = 44,
     zero_winding_only: bool = True,
     lifted_isometry: bool = True,
     large_loop_min_bonds: int = 300,
@@ -474,15 +474,15 @@ def analyze_cycles(
     snapshot:
         Source :class:`Snapshot` (required when ``zero_winding_only=True``).
     max_junctions:
-        Upper bound on junction count for chordless cycle enumeration.
+        Upper bound on super-node count for chordless cycle enumeration (default ``44``).
     zero_winding_only:
         If ``True`` (default), retain only cycles with net periodic winding
         ``(0, 0, 0)`` in histograms, reuse metrics, and WIC counts (matching the
         manuscript zero-winding filter). Total unfiltered counts are still
         reported in the summary.
     large_loop_min_bonds / large_loop_max_bonds:
-        Inclusive contour-length window (in covalent bonds) for the extended-loop
-        WIC population (default ``300`` to ``500`` bonds).
+        Inclusive contour-length window (in backbone bonds) for the extended-loop
+        WIC population (default ``>= 300`` bonds, unbounded above).
     """
 
     if zero_winding_only and snapshot is None and shifts is None:
@@ -591,3 +591,237 @@ def analyze_cycles(
         wic_contour_histogram=dict(sorted(wic_hist.items())),
     )
     return summary, retained_cycles
+
+
+def extract_weighted_isometric_cycles(
+    multigraph: nx.MultiGraph,
+    *,
+    snapshot: Snapshot | None = None,
+    shifts: Mapping[str, Tuple[int, int, int]] | None = None,
+    max_junctions: int = 44,
+    max_half_distance: int = 340,
+    include_two_cycles: bool = True,
+) -> List[PhysicalCycle]:
+    """Extract all zero-winding weighted isometric cycles (WICs) directly via lifted shortest paths.
+
+    Avoids enumerating non-isometric chordless cycles by assembling candidate WICs from
+    equal-length shortest-path pairs on the periodic-lifted multigraph (Appendix A.3).
+
+    Parameters
+    ----------
+    multigraph:
+        Validated NePoly ``MultiGraph``.
+    snapshot:
+        Optional source :class:`Snapshot` used to compute periodic shifts if ``shifts`` is ``None``.
+    shifts:
+        Optional precomputed periodic shift map from :func:`compute_strand_periodic_shifts`.
+        If both ``snapshot`` and ``shifts`` are ``None``, zero shifts ``(0, 0, 0)`` are used.
+    max_junctions:
+        Maximum number of super nodes per cycle (default ``44``).
+    max_half_distance:
+        Half-perimeter bound in backbone bonds for lifted Dijkstra searches (default ``340``,
+        covering contour lengths up to ``680`` bonds).
+    include_two_cycles:
+        If ``True`` (default), include order-2 zero-winding parallel rings.
+    """
+
+    shifts_by_key: Mapping[str, Tuple[int, int, int]]
+    if shifts is not None:
+        shifts_by_key = shifts
+    elif snapshot is not None:
+        shifts_by_key = compute_strand_periodic_shifts(snapshot, multigraph)
+    else:
+        shifts_by_key = {str(key): (0, 0, 0) for _, _, key in multigraph.edges(keys=True)}
+
+    adj: Dict[int, List[Tuple[int, str, int, Tuple[int, int, int]]]] = defaultdict(list)
+    by_pair: Dict[Tuple[int, int], List[Tuple[str, int, Tuple[int, int, int]]]] = defaultdict(list)
+    for u, v, key, attrs in multigraph.edges(keys=True, data=True):
+        iu, iv, k = int(u), int(v), str(key)
+        w = int(attrs["strand_length_bonds"])
+        sx, sy, sz = shifts_by_key[k]
+        if iu < iv:
+            adj[iu].append((iv, k, w, (sx, sy, sz)))
+            adj[iv].append((iu, k, w, (-sx, -sy, -sz)))
+            by_pair[(iu, iv)].append((k, w, (sx, sy, sz)))
+        elif iv < iu:
+            adj[iu].append((iv, k, w, (-sx, -sy, -sz)))
+            adj[iv].append((iu, k, w, (sx, sy, sz)))
+            by_pair[(iv, iu)].append((k, w, (sx, sy, sz)))
+
+    extracted: List[PhysicalCycle] = []
+    if include_two_cycles:
+        for (lo, hi), strands in sorted(by_pair.items()):
+            if len(strands) < 2:
+                continue
+            strands_sorted = sorted(strands, key=lambda item: (item[1], item[0]))
+            for (k1, w1, s1), (k2, w2, s2) in itertools.combinations(strands_sorted, 2):
+                if s1 == s2:
+                    extracted.append(
+                        PhysicalCycle(
+                            junction_ids=(lo, hi),
+                            strand_keys=(k1, k2),
+                            contour_bonds=w1 + w2,
+                            winding_vector=(0, 0, 0),
+                            is_weighted_isometric=True,
+                        )
+                    )
+
+    nodes = sorted(int(u) for u in multigraph.nodes())
+    all_dists: Dict[int, Dict[Tuple[int, int, int, int], int]] = {}
+    for u in nodes:
+        pq: List[Tuple[int, int, int, int, int]] = [(0, u, 0, 0, 0)]
+        dist: Dict[Tuple[int, int, int, int], int] = {(u, 0, 0, 0): 0}
+        while pq:
+            d, cur, x, y, z = heapq.heappop(pq)
+            if d > max_half_distance:
+                break
+            if d > dist[(cur, x, y, z)]:
+                continue
+            for nxt, _, w, (sx, sy, sz) in adj[cur]:
+                nd = d + w
+                if nd <= max_half_distance:
+                    st = (nxt, x + sx, y + sy, z + sz)
+                    if nd < dist.get(st, max_half_distance + 1):
+                        dist[st] = nd
+                        heapq.heappush(pq, (nd, nxt, st[1], st[2], st[3]))
+        all_dists[u] = dist
+
+    seen_cycles: set[Tuple[Tuple[int, ...], Tuple[str, ...]]] = set()
+
+    def _is_chordless_and_lifted_wic(
+        cycle_nodes: Tuple[int, ...],
+        cycle_weights: Tuple[int, ...],
+        cycle_shifts: Tuple[Tuple[int, int, int], ...],
+    ) -> bool:
+        n = len(cycle_nodes)
+        if n < 3 or n > max_junctions:
+            return False
+        for i in range(n):
+            ui = cycle_nodes[i]
+            for j in range(i + 2, n):
+                if i == 0 and j == n - 1:
+                    continue
+                if multigraph.has_edge(ui, cycle_nodes[j]):
+                    return False
+        perim = sum(cycle_weights)
+        prefix = [0]
+        for w in cycle_weights[:-1]:
+            prefix.append(prefix[-1] + w)
+        for i in range(n):
+            ui = cycle_nodes[i]
+            di_map = all_dists[ui]
+            six, siy, siz = cycle_shifts[i]
+            for j in range(i + 1, n):
+                cw = prefix[j] - prefix[i]
+                dc = cw if cw <= perim - cw else perim - cw
+                sjx, sjy, sjz = cycle_shifts[j]
+                st = (cycle_nodes[j], sjx - six, sjy - siy, sjz - siz)
+                if di_map.get(st, 10**9) < dc:
+                    return False
+        return True
+
+    max_half_n = max_junctions // 2 + 1
+    for u0 in nodes:
+        d0 = all_dists[u0]
+        paths_by_state: Dict[
+            Tuple[int, int, int, int],
+            List[Tuple[Tuple[int, ...], Tuple[str, ...], Tuple[int, ...], Tuple[Tuple[int, int, int], ...], int]],
+        ] = defaultdict(list)
+        start_state = (u0, 0, 0, 0)
+        stack = [(start_state, (u0,), (), (), ((0, 0, 0),), 0)]
+        while stack:
+            st, p_nodes, p_keys, p_weights, p_shifts, p_dist = stack.pop()
+            if st != start_state:
+                paths_by_state[st].append((p_nodes, p_keys, p_weights, p_shifts, p_dist))
+            if len(p_nodes) >= max_half_n:
+                continue
+            cur = st[0]
+            for nxt, key, w, (sx, sy, sz) in adj[cur]:
+                if nxt <= u0 or nxt in p_nodes:
+                    continue
+                nst = (nxt, st[1] + sx, st[2] + sy, st[3] + sz)
+                if d0.get(nst, -1) == p_dist + w:
+                    stack.append((
+                        nst,
+                        p_nodes + (nxt,),
+                        p_keys + (key,),
+                        p_weights + (w,),
+                        p_shifts + ((nst[1], nst[2], nst[3]),),
+                        p_dist + w,
+                    ))
+
+        # Even-antipode cycles meeting at a shared lifted vertex
+        for plist in paths_by_state.values():
+            if len(plist) < 2:
+                continue
+            for a_idx in range(len(plist)):
+                n1, k1, w1, s1, d1 = plist[a_idx]
+                for b_idx in range(a_idx + 1, len(plist)):
+                    n2, k2, w2, s2, d2 = plist[b_idx]
+                    perim = d1 + d2
+                    if d1 > perim / 2 or d2 > perim / 2:
+                        continue
+                    if set(n1[1:-1]) & set(n2[1:-1]):
+                        continue
+                    if n1[1] > n2[1]:
+                        n1, k1, w1, s1, n2, k2, w2, s2 = n2, k2, w2, s2, n1, k1, w1, s1
+                    c_nodes = n1 + tuple(reversed(n2[1:-1]))
+                    c_keys = k1 + tuple(reversed(k2))
+                    c_weights = w1 + tuple(reversed(w2))
+                    c_shifts = s1 + tuple(reversed(s2[1:-1]))
+                    if 3 <= len(c_nodes) <= max_junctions:
+                        sig = (c_nodes, c_keys)
+                        if sig not in seen_cycles and _is_chordless_and_lifted_wic(c_nodes, c_weights, c_shifts):
+                            seen_cycles.add(sig)
+                            extracted.append(
+                                PhysicalCycle(
+                                    junction_ids=c_nodes,
+                                    strand_keys=c_keys,
+                                    contour_bonds=sum(c_weights),
+                                    winding_vector=(0, 0, 0),
+                                    is_weighted_isometric=True,
+                                )
+                            )
+
+        # Odd-antipode cycles closing across a single lifted edge
+        for st1, plist1 in paths_by_state.items():
+            u1 = st1[0]
+            for u2, key, w, (sx, sy, sz) in adj[u1]:
+                if u2 <= u0:
+                    continue
+                st2 = (u2, st1[1] + sx, st1[2] + sy, st1[3] + sz)
+                plist2 = paths_by_state.get(st2)
+                if not plist2:
+                    continue
+                for n1, k1, w1, s1, d1 in plist1:
+                    for n2, k2, w2, s2, d2 in plist2:
+                        perim = d1 + w + d2
+                        if d1 > perim / 2 or d2 > perim / 2:
+                            continue
+                        if set(n1[1:]) & set(n2[1:]):
+                            continue
+                        c_nodes = n1 + tuple(reversed(n2[1:]))
+                        c_keys = k1 + (key,) + tuple(reversed(k2))
+                        c_weights = w1 + (w,) + tuple(reversed(w2))
+                        c_shifts = s1 + tuple(reversed(s2[1:]))
+                        if c_nodes[1] > c_nodes[-1]:
+                            c_nodes = (c_nodes[0],) + tuple(reversed(c_nodes[1:]))
+                            c_keys = tuple(reversed(c_keys))
+                            c_weights = tuple(reversed(c_weights))
+                            c_shifts = (c_shifts[0],) + tuple(reversed(c_shifts[1:]))
+                        if 3 <= len(c_nodes) <= max_junctions:
+                            sig = (c_nodes, c_keys)
+                            if sig not in seen_cycles and _is_chordless_and_lifted_wic(c_nodes, c_weights, c_shifts):
+                                seen_cycles.add(sig)
+                                extracted.append(
+                                    PhysicalCycle(
+                                        junction_ids=c_nodes,
+                                        strand_keys=c_keys,
+                                        contour_bonds=sum(c_weights),
+                                        winding_vector=(0, 0, 0),
+                                        is_weighted_isometric=True,
+                                    )
+                                )
+
+    extracted.sort(key=lambda c: (c.n_junctions, c.contour_bonds, c.junction_ids, c.strand_keys))
+    return extracted

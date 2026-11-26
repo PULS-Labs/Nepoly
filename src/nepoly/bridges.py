@@ -1,14 +1,14 @@
-"""Parallel-aware bridge edges, bridge segments, and cumulative bridge exposure.
+"""Parallel-aware bridge super edges, bridge strands, and cumulative bridge exposure.
 
-In an undirected multigraph ``G = (V, E)``, a physical strand ``e = (u, v, k)``
-is a *bridge* if and only if removing that single keyed edge increases the
-number of connected components. Equivalently:
+In an undirected multigraph ``G = (V, E)``, a super edge ``e = (u, v, k)`` is a
+*bridge* if and only if removing that single keyed edge increases the number of
+connected components. Equivalently:
 1. ``(u, v)`` is a bridge of the underlying simple graph, AND
-2. exactly one physical strand connects ``u`` and ``v`` in ``G``.
+2. exactly one super edge connects ``u`` and ``v`` in ``G``.
 
-Adjacent bridge edges are chained through degree-2 vertices of the bridge-only
-subgraph to form maximal *bridge segments*, whose contour length is the sum of
-their constituent covalent-bond strand lengths (``strand_length_bonds``).
+Adjacent bridge super edges are chained through degree-2 super nodes of the
+bridge-only subgraph to form maximal *bridge strands*, whose contour length is
+the sum of their constituent backbone-bond segment lengths (``strand_length_bonds``).
 """
 
 from __future__ import annotations
@@ -157,7 +157,7 @@ def maximal_bridge_segment_lengths(
     return lengths
 
 
-def _clean_hnf(vectors: Iterable[Tuple[int, int, int]]) -> List[List[int]]:
+def _hermite_normal_form_z3(vectors: Iterable[Tuple[int, int, int]]) -> List[List[int]]:
     """Compute an upper-triangular integer Hermite Normal Form basis for Z^3."""
 
     rows = [list(map(int, r)) for r in vectors if any(r)]
@@ -296,7 +296,7 @@ def find_unwrapped_bridges(
         if iv not in pos:
             bridge_edges.append((iu, iv, k, attrs))
         else:
-            basis = _clean_hnf(cycle_vecs)
+            basis = _hermite_normal_form_z3(cycle_vecs)
             target = (s_uv[0] - pos[iv][0], s_uv[1] - pos[iv][1], s_uv[2] - pos[iv][2])
             if not _in_lattice(basis, target):
                 bridge_edges.append((iu, iv, k, attrs))

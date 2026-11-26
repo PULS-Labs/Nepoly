@@ -1,17 +1,20 @@
-"""Four-stage network assembly boundary extraction (chi_B, chi_L, chi_C).
+"""Four-stage network assembly boundary extraction (chi_B, chi_L,5%, chi_C).
 
-Implements Section 2.4 & 3.3 of the manuscript:
-- Stage I   (early assembly):               ``0     -> chi_B``
-- Stage II  (scaffold growth):              ``chi_B -> chi_L``
-- Stage III (scaffold-closure coexistence): ``chi_L -> chi_C``
-- Stage IV  (closure-dominated growth):     ``chi_C -> chi_end``
+Implements Section 2.4 & 3.4 of the accompanying manuscript:
+- Stage I   (early assembly):               ``0        -> chi_B``
+- Stage II  (scaffold growth):              ``chi_B    -> chi_L``
+- Stage III (scaffold-closure coexistence): ``chi_L    -> chi_C``
+- Stage IV  (closure-dominated growth):     ``chi_C    -> chi_end``
 
 Where:
-- ``chi_B``: first cure value at which any junction node has degree ``>= 3``.
-- ``chi_L``: first cure value at which at least one weighted-isometric cycle
-  (WIC) is present.
-- ``chi_C``: cure value at which the number of parallel-aware physical bridge
-  edges reaches its maximum.
+- ``chi_B``: first cure value at which any super node has degree ``>= 3``.
+- ``chi_L``: ensemble cyclic-redundancy onset ``chi_L,5%`` where the fraction
+  of super nodes on loops ``f_loop = N_loop / (N_loop + N_bridge)`` first
+  reaches 5% (default ``chi_L_rule="loop_fraction"``), or first WIC onset
+  (``chi_L_rule="first_wic"``).
+- ``chi_C``: loop-dominance crossover where ``f_loop`` first exceeds 50%
+  (default ``chi_C_rule="loop_crossover"``), or peak bridge-edge count
+  (``chi_C_rule="bridge_peak"``).
 """
 
 from __future__ import annotations
@@ -46,6 +49,25 @@ class AssemblyStages:
         }
 
 
+def _first_threshold_crossing(
+    ordered: Sequence[Mapping[str, float | int]],
+    cure_key: str,
+    values: Sequence[float],
+    threshold: float,
+) -> float | None:
+    """Linearly interpolate the first cure at which ``values`` reaches ``threshold``."""
+
+    for idx, val in enumerate(values):
+        if val >= threshold:
+            if idx == 0:
+                return float(ordered[0][cure_key])
+            x0 = float(ordered[idx - 1][cure_key])
+            x1 = float(ordered[idx][cure_key])
+            y0, y1 = values[idx - 1], val
+            return x0 + (threshold - y0) * (x1 - x0) / (y1 - y0) if y1 != y0 else x1
+    return None
+
+
 def extract_assembly_stages(
     records: Sequence[Mapping[str, float | int]],
     *,
@@ -55,20 +77,28 @@ def extract_assembly_stages(
     bridge_count_key: str = "parallel_aware_bridge_edges",
     loop_junctions_key: str = "n_junctions_on_loops",
     bridge_junctions_key: str = "n_junctions_on_bridges",
+    chi_L_rule: str = "loop_fraction",
+    loop_fraction_threshold: float = 0.05,
     chi_C_rule: str = "loop_crossover",
 ) -> AssemblyStages:
     """Extract ``chi_B``, ``chi_L``, ``chi_C``, and stage fractions from trajectory rows.
 
     Parameters
     ----------
+    chi_L_rule:
+        ``"loop_fraction"`` (default, matching the manuscript) linearly interpolates
+        the first cure at which ``f_loop = N_loop / (N_loop + N_bridge) >= loop_fraction_threshold``
+        (default ``0.05``). ``"first_wic"`` selects the first snapshot with at least one WIC.
     chi_C_rule:
         ``"loop_crossover"`` (default, matching the manuscript) selects the first cure
-        at which ``n_junctions_on_loops > n_junctions_on_bridges``.
-        ``"bridge_peak"`` (legacy v1.0.0) selects the cure of maximum bridge-edge count.
+        at which ``n_junctions_on_loops > n_junctions_on_bridges`` (``f_loop > 0.50``).
+        ``"bridge_peak"`` selects the cure of maximum bridge-edge count.
     """
 
     if not records:
         raise ValueError("Cannot extract assembly stages from an empty trajectory.")
+    if chi_L_rule not in ("loop_fraction", "first_wic"):
+        raise ValueError(f"Unsupported chi_L_rule: {chi_L_rule!r}")
     if chi_C_rule not in ("loop_crossover", "bridge_peak"):
         raise ValueError(f"Unsupported chi_C_rule: {chi_C_rule!r}")
 
@@ -79,10 +109,19 @@ def extract_assembly_stages(
         (float(r[cure_key]) for r in ordered if int(r[max_degree_key]) >= 3),
         None,
     )
-    chi_L = next(
-        (float(r[cure_key]) for r in ordered if int(r[wic_count_key]) >= 1),
-        None,
-    )
+    if chi_L_rule == "loop_fraction":
+        f_loop = [
+            float(r[loop_junctions_key]) / (float(r[loop_junctions_key]) + float(r[bridge_junctions_key]))
+            if (float(r[loop_junctions_key]) + float(r[bridge_junctions_key])) > 0.0
+            else 0.0
+            for r in ordered
+        ]
+        chi_L = _first_threshold_crossing(ordered, cure_key, f_loop, loop_fraction_threshold)
+    else:
+        chi_L = next(
+            (float(r[cure_key]) for r in ordered if int(r[wic_count_key]) >= 1),
+            None,
+        )
     if chi_C_rule == "loop_crossover":
         chi_C = next(
             (

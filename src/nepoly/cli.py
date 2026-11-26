@@ -13,7 +13,11 @@ import networkx as nx
 from nepoly import __version__
 from nepoly.blocks import build_block_library_from_snapshot, save_block_library
 from nepoly.bridges import analyze_bridges, cumulative_bridge_exposure
-from nepoly.cycles import analyze_cycles, compute_strand_periodic_shifts
+from nepoly.cycles import (
+    analyze_cycles,
+    compute_strand_periodic_shifts,
+    extract_weighted_isometric_cycles,
+)
 from nepoly.graph import build_reduced_multigraph
 from nepoly.io import load_snapshot
 from nepoly.stages import extract_assembly_stages
@@ -85,7 +89,31 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     }
 
     retained_cycles = []
-    if not args.bridges_only:
+    if args.wics_only:
+        retained_cycles = extract_weighted_isometric_cycles(
+            mg,
+            snapshot=snapshot if not args.no_zero_winding else None,
+            shifts=shifts if not args.no_zero_winding else None,
+            max_junctions=args.max_junctions,
+        )
+        n2 = sum(1 for c in retained_cycles if c.n_junctions == 2)
+        n3p = len(retained_cycles) - n2
+        n_large = sum(
+            1
+            for c in retained_cycles
+            if c.contour_bonds >= args.large_loop_min
+            and (args.large_loop_max is None or c.contour_bonds <= args.large_loop_max)
+        )
+        summary.update(
+            {
+                "n_two_cycles_zero_winding": n2,
+                "n_wic_zero_winding": n3p,
+                "n_wic_all_zero_winding": len(retained_cycles),
+                "n_wic_large_zero_winding": n_large,
+                "n_wic_compact_zero_winding": len(retained_cycles) - n_large,
+            }
+        )
+    elif not args.bridges_only:
         cyc_summary, retained_cycles = analyze_cycles(
             mg,
             snapshot=snapshot if not args.no_zero_winding else None,
@@ -176,6 +204,7 @@ def _cmd_stages(args: argparse.Namespace) -> int:
         bridge_count_key=args.bridge_col,
         loop_junctions_key=args.loop_junctions_col,
         bridge_junctions_key=args.bridge_junctions_col,
+        chi_L_rule=args.chi_l_rule,
         chi_C_rule=args.chi_c_rule,
     )
     payload = stages.to_dict()
@@ -242,7 +271,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="8",
         help="Comma-separated LAMMPS atom types retained as junctions (default: '8').",
     )
-    p_analyze.add_argument("--max-junctions", type=int, default=35, help="Max junctions per chordless cycle.")
+    p_analyze.add_argument("--max-junctions", type=int, default=44, help="Max super nodes per cycle (default: 44).")
     p_analyze.add_argument(
         "--no-zero-winding",
         action="store_true",
@@ -251,13 +280,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_analyze.add_argument(
         "--periodic-graph-bridges",
         action="store_true",
-        help="Legacy v1.0.0: compute bridges on the folded periodic graph instead of the unwrapped network.",
+        help="Compute bridges on the folded periodic graph instead of the unwrapped network.",
     )
     p_analyze.add_argument(
         "--periodic-graph-isometry",
         action="store_true",
-        help="Legacy v1.0.0: test WIC shortest paths on the folded periodic graph without lifted same-image re-check.",
+        help="Test WIC shortest paths on the folded periodic graph without lifted same-image re-check.",
     )
+    p_analyze.add_argument("--wics-only", action="store_true", help="Extract lifted WICs directly without full chordless enumeration.")
     p_analyze.add_argument("--bridges-only", action="store_true", help="Skip cycle enumeration.")
     p_analyze.add_argument("--large-loop-min", type=int, default=300)
     p_analyze.add_argument("--large-loop-max", type=int, default=None)
@@ -277,10 +307,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_stages.add_argument("--loop-junctions-col", default="n_junctions_on_loops")
     p_stages.add_argument("--bridge-junctions-col", default="n_junctions_on_bridges")
     p_stages.add_argument(
+        "--chi-l-rule",
+        choices=("loop_fraction", "first_wic"),
+        default="loop_fraction",
+        help="Rule for chi_L: 5% loop-node fraction (default) or first WIC onset.",
+    )
+    p_stages.add_argument(
         "--chi-c-rule",
         choices=("loop_crossover", "bridge_peak"),
         default="loop_crossover",
-        help="Rule for chi_C: loop-vs-bridge amine crossover (default) or legacy bridge_peak.",
+        help="Rule for chi_C: loop-vs-bridge super-node crossover (default) or bridge_peak.",
     )
     p_stages.add_argument("--segment-length-col", default="mean_bridge_segment_length_bonds")
     p_stages.add_argument("-o", "--output", type=Path, default=None)

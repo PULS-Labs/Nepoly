@@ -22,6 +22,7 @@ from nepoly.cycles import (
     compute_strand_periodic_shifts,
     count_zero_winding_two_cycles,
     enumerate_simple_chordless_cycles,
+    extract_weighted_isometric_cycles,
     is_every_pair_weighted_isometric,
     iter_physical_chordless_cycles,
 )
@@ -61,6 +62,7 @@ __all__ = [
     "cumulative_bridge_exposure",
     "enumerate_simple_chordless_cycles",
     "extract_assembly_stages",
+    "extract_weighted_isometric_cycles",
     "find_parallel_aware_bridges",
     "find_unwrapped_bridges",
     "is_every_pair_weighted_isometric",
@@ -74,4 +76,4 @@ __all__ = [
     "save_block_library",
 ]
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"

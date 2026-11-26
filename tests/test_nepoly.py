@@ -17,6 +17,7 @@ from nepoly import (
     compute_strand_periodic_shifts,
     cumulative_bridge_exposure,
     extract_assembly_stages,
+    extract_weighted_isometric_cycles,
     load_block_library,
     load_snapshot,
     project_simple_graph,
@@ -109,10 +110,9 @@ def test_parallel_aware_bridges_and_segments() -> None:
 
 
 def test_weighted_isometric_rejects_external_shortcut_and_long_parallel() -> None:
-    # Chordless 4-cycle 1-2-3-4-1 with long edge (1,2)=10, others=2, plus external path 1-5-2 of length 2+2=4.
-    # The 4-cycle 1-2-3-4-1 is chordless, NOT weighted-isometric because d_G(1,2)=4 < d_C(1,2)=6.
-    # Meanwhile 1-5-2-3-4-1 is chordless AND weighted-isometric? No, 1-2 is a chord of 1-5-2-3-4-1!
-    # So only triangle 1-5-2 (if 1-2=10) is NOT isometric because 1-4-3-2 has length 6 < 10.
+    # Chordless 4-cycle 1-2-3-4-1 with long edge (1,2)=10, others=2, plus external path 1-5-2 (length 4).
+    # 1-2-3-4-1 is chordless but NOT weighted isometric because d_G(1,2)=4 < d_C(1,2)=6.
+    # Triangle 1-2-5 IS weighted isometric because d_C(1,2)=min(10, 4)=4 == d_G(1,2)=4.
     mg = nx.MultiGraph()
     for u, v, w, key in [
         (1, 2, 10, "e12"),
@@ -206,14 +206,21 @@ def test_assembly_stages() -> None:
         {"cure": 0.75, "max_junction_degree": 4, "n_wic_zero_winding": 45, "parallel_aware_bridge_edges": 80, "n_junctions_on_loops": 130, "n_junctions_on_bridges": 90},
         {"cure": 0.90, "max_junction_degree": 4, "n_wic_zero_winding": 80, "parallel_aware_bridge_edges": 40, "n_junctions_on_loops": 180, "n_junctions_on_bridges": 50},
     ]
-    stages = extract_assembly_stages(traj)
+    # Default loop_fraction (f_loop = 5%) interpolates between (0.20, 0.0) and (0.45, 6/106)
+    stages_f = extract_assembly_stages(traj)
+    expected_chi_l = 0.20 + 0.05 * (0.45 - 0.20) / (6.0 / 106.0)
+    assert stages_f.chi_B == pytest.approx(0.20)
+    assert stages_f.chi_L == pytest.approx(expected_chi_l)
+    assert stages_f.chi_C == pytest.approx(0.75)
+
+    stages = extract_assembly_stages(traj, chi_L_rule="first_wic")
     assert stages.chi_B == pytest.approx(0.20)
     assert stages.chi_L == pytest.approx(0.45)
     assert stages.chi_C == pytest.approx(0.75)
     assert stages.stage_I_fraction == pytest.approx(0.20 / 0.90)
     assert stages.stage_IV_fraction == pytest.approx(0.15 / 0.90)
 
-    legacy = extract_assembly_stages(traj, chi_C_rule="bridge_peak")
+    legacy = extract_assembly_stages(traj, chi_L_rule="first_wic", chi_C_rule="bridge_peak")
     assert legacy.chi_C == pytest.approx(0.60)
 
 
@@ -228,26 +235,26 @@ def test_unwrapped_bridges_and_lifted_wic_rescue() -> None:
     assert analyze_bridges(toy, shifts=shifts).n_bridge_edges == 3
 
     # 2) Zero-winding 4-cycle (1-2-3-4-1, side weights=10 => d_C(1,3)=20),
-    #    plus a shortcut 1->3 of weight 5 ONLY to periodic image (+1,0,0).
-    #    Folded Dijkstra sees d_G(1,3)=5 < 20 (rejects); lifted check sees (3,(0,0,0)) has no shortcut (rescues!).
+    #    plus a periodic-wrapping path 1 -> 5 -> 3 (weight 5, shift=(1,0,0)).
+    #    Folded Dijkstra sees d_G(1,3)=5 < 20 (rejects); lifted check verifies
+    #    that (3,(0,0,0)) has no same-image shortcut (retains as a lifted WIC).
     mg = nx.MultiGraph()
     mg.add_edge(1, 2, key="e12", strand_length_bonds=10, atom_path=[1, 2], bond_path=[(1, 2)])
     mg.add_edge(2, 3, key="e23", strand_length_bonds=10, atom_path=[2, 3], bond_path=[(2, 3)])
     mg.add_edge(3, 4, key="e34", strand_length_bonds=10, atom_path=[3, 4], bond_path=[(3, 4)])
     mg.add_edge(4, 1, key="e41", strand_length_bonds=10, atom_path=[4, 1], bond_path=[(4, 1)])
-    mg.add_edge(1, 3, key="e13_wrap", strand_length_bonds=5, atom_path=[1, 3], bond_path=[(1, 3)])
-    # Add another node 5 to make 1-2-3-4-1 chordless on simple? Wait: e13_wrap is an edge (1,3) on simple!
-    # Instead, route the wrapping shortcut through node 5: 1 -> 5 (w=2, shift=(1,0,0)), 5 -> 3 (w=3, shift=(0,0,0))
-    mg.remove_edge(1, 3, key="e13_wrap")
     mg.add_edge(1, 5, key="e15", strand_length_bonds=2, atom_path=[1, 5], bond_path=[(1, 5)])
     mg.add_edge(5, 3, key="e53", strand_length_bonds=3, atom_path=[5, 3], bond_path=[(5, 3)])
     sh = {"e12": (0, 0, 0), "e23": (0, 0, 0), "e34": (0, 0, 0), "e41": (0, 0, 0), "e15": (1, 0, 0), "e53": (0, 0, 0)}
 
     s_folded, _ = analyze_cycles(mg, shifts=sh, zero_winding_only=True, lifted_isometry=False)
     s_lifted, _ = analyze_cycles(mg, shifts=sh, zero_winding_only=True, lifted_isometry=True)
+    direct_wics = extract_weighted_isometric_cycles(mg, shifts=sh, include_two_cycles=False)
     assert s_folded.n_wic_zero_winding == 0
     assert s_lifted.n_wic_zero_winding == 1
     assert s_lifted.n_wic_rescued_by_lift == 1
+    assert len(direct_wics) == 1
+    assert direct_wics[0].contour_bonds == 40
 
 
 def test_end_to_end_toy_network_and_cli(tmp_path: Path) -> None:

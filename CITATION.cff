@@ -1,7 +1,8 @@
 cff-version: 1.2.0
 message: "If you use NePoly in published research, please cite the accompanying manuscript and software release."
 title: "NePoly: Block-Reduced Multigraph Topology Analysis for Crosslinked Polymer Networks"
-version: "1.1.0"
+version: "1.2.0"
+repository-code: "https://github.com/PULS-Labs/Nepoly"
 license: MIT
 authors:
   - family-names: Pahi
