@@ -4,7 +4,7 @@
 
 This repository accompanies the manuscript:
 
-> S. Pahi, C. R. Wick, and A.-S. Smith, *"Reaction Pathway Controls the Topology of a Polymer Network"*, *Macromolecules* (2026).
+> S. Pahi, C. R. Wick, and A.-S. Smith, *"Reaction Pathway Shapes the Topology of an Epoxy Network"*.
 
 ---
 
@@ -17,7 +17,7 @@ This repository accompanies the manuscript:
    - Retains distinct physical segments between the same super-node pair as parallel super edges in an undirected weighted `networkx.MultiGraph`, weighted by atomistic backbone-bond contour length (`strand_length_bonds`).
 
 2. **Unwrapped & Parallel-Aware Bridge Strand Analysis (`nepoly.bridges`)**
-   - Identifies true real-space bridge super edges on the periodic-unwrapped infinite network via the $\mathbb{Z}^3$ fundamental-cycle Hermite normal form (as well as folded parallel-aware bridges).
+   - Identifies single-copy bridges in the infinite periodic lift via the $\mathbb{Z}^3$ fundamental-cycle lattice. Removing one lifted edge leaves its other periodic copies available. Folded parallel-aware bridge analysis is also available.
    - Joins adjacent bridge super edges through degree-2 super nodes of the bridge-only subgraph into maximal **bridge strands** and sums their backbone-bond contour lengths ($\langle L_{\mathrm{BS}} \rangle$).
    - Integrates $\langle L_{\mathrm{BS}} \rangle(\chi)$ over cure to compute **cumulative bridge-strand exposure** ($S_{\mathrm{bridge}}^{\chi_{\mathrm{f}}}$, $S_{\mathrm{bridge}}^{\chi_{\mathrm{perc}}}$).
 

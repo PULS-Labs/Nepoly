@@ -113,11 +113,13 @@ def maximal_bridge_segment_lengths(
 ) -> List[int]:
     """Join adjacent bridge edges through degree-2 vertices of the bridge subgraph."""
 
-    bridge_graph = nx.Graph()
-    for u, v, _, attrs in bridge_edges:
+    bridge_graph = nx.MultiGraph()
+    for idx, (u, v, key, attrs) in enumerate(bridge_edges):
+        edge_key = key if key is not None else f"_idx_{idx}"
         bridge_graph.add_edge(
             int(u),
             int(v),
+            key=edge_key,
             strand_length_bonds=int(attrs.get("strand_length_bonds", 1)),
         )
     if bridge_graph.number_of_edges() == 0:
@@ -125,34 +127,48 @@ def maximal_bridge_segment_lengths(
 
     degrees = dict(bridge_graph.degree())
     endpoints = sorted(node for node, deg in degrees.items() if deg != 2)
-    visited: set[Tuple[int, int]] = set()
+    visited: set[Tuple[int, int, object]] = set()
     lengths: List[int] = []
 
     for start in endpoints:
-        for neighbor in sorted(bridge_graph.neighbors(start)):
-            edge = canonical_bond(start, neighbor)
-            if edge in visited:
+        for _, neighbor, key, attrs in sorted(
+            bridge_graph.edges(start, keys=True, data=True),
+            key=lambda item: (int(item[1]), str(item[2])),
+        ):
+            lo, hi = canonical_bond(start, int(neighbor))
+            edge_id = (lo, hi, key)
+            if edge_id in visited:
                 continue
-            visited.add(edge)
-            length = int(bridge_graph[start][neighbor]["strand_length_bonds"])
-            previous, current = start, neighbor
+            visited.add(edge_id)
+            length = int(attrs.get("strand_length_bonds", 1))
+            previous_edge_id = edge_id
+            current = int(neighbor)
             while degrees[current] == 2:
-                next_nodes = [n for n in bridge_graph.neighbors(current) if n != previous]
-                if not next_nodes:
+                next_step = None
+                for _, nxt, nkey, nattrs in sorted(
+                    bridge_graph.edges(current, keys=True, data=True),
+                    key=lambda item: (int(item[1]), str(item[2])),
+                ):
+                    nlo, nhi = canonical_bond(current, int(nxt))
+                    cand_id = (nlo, nhi, nkey)
+                    if cand_id != previous_edge_id:
+                        next_step = (int(nxt), cand_id, nattrs)
+                        break
+                if next_step is None:
                     break
-                nxt = next_nodes[0]
-                next_edge = canonical_bond(current, nxt)
-                if next_edge in visited:
+                nxt, next_edge_id, nattrs = next_step
+                if next_edge_id in visited:
                     break
-                visited.add(next_edge)
-                length += int(bridge_graph[current][nxt]["strand_length_bonds"])
-                previous, current = current, nxt
+                visited.add(next_edge_id)
+                length += int(nattrs.get("strand_length_bonds", 1))
+                previous_edge_id = next_edge_id
+                current = nxt
             lengths.append(length)
 
     if not lengths:
         lengths = [
             int(attrs.get("strand_length_bonds", 1))
-            for _, _, attrs in bridge_graph.edges(data=True)
+            for _, _, _, attrs in bridge_graph.edges(keys=True, data=True)
         ]
     return lengths
 
@@ -206,15 +222,45 @@ def _in_lattice(basis: Sequence[Sequence[int]], vec: Tuple[int, int, int]) -> bo
     return x == 0 and y == 0 and z == 0
 
 
+def _component_cycle_lattice(
+    adj: Mapping[int, Sequence[Tuple[int, str, Tuple[int, int, int]]]],
+    start: int,
+    excluded_key: str,
+) -> Tuple[Dict[int, Tuple[int, int, int]], List[List[int]]]:
+    """Return spanning-tree shifts and HNF cycle-lattice basis for ``start`` in ``G \\ {excluded_key}``."""
+
+    pos: Dict[int, Tuple[int, int, int]] = {start: (0, 0, 0)}
+    q = deque([start])
+    tree_edges: set[str] = set()
+    cycle_vecs: List[Tuple[int, int, int]] = []
+    while q:
+        cur = q.popleft()
+        cx, cy, cz = pos[cur]
+        for nxt, nk, (sx, sy, sz) in adj[cur]:
+            if nk == excluded_key:
+                continue
+            if nxt not in pos:
+                pos[nxt] = (cx + sx, cy + sy, cz + sz)
+                tree_edges.add(nk)
+                q.append(nxt)
+            elif nk not in tree_edges:
+                nx_, ny_, nz_ = pos[nxt]
+                dv = (cx + sx - nx_, cy + sy - ny_, cz + sz - nz_)
+                if dv != (0, 0, 0):
+                    cycle_vecs.append(dv)
+    return pos, _hermite_normal_form_z3(cycle_vecs)
+
+
 def find_unwrapped_bridges(
     multigraph: nx.MultiGraph,
     shifts: Mapping[str, Tuple[int, int, int]],
 ) -> Tuple[List[Tuple[int, int, object, dict]], set[Tuple[int, int]], set[Tuple[int, int]]]:
     """Identify real-space bridges in the periodic-unwrapped infinite network.
 
-    A strand ``e`` connecting ``(u, 0)`` to ``(v, s_e)`` is a real-space bridge iff
-    removing ``e`` disconnects ``(u, 0)`` from ``(v, s_e)`` in the lifted network
-    (tested exactly via the Z^3 fundamental-cycle lattice of ``G \\ {e}``).
+    A single lifted strand ``e_0`` connecting ``(u, 0)`` to ``(v, s_e)`` is a
+    real-space bridge iff removing ``e_0`` (while retaining all other periodic
+    copies ``e_t``, ``t != 0``) disconnects ``(u, 0)`` from ``(v, s_e)`` in the
+    infinite lifted network.
     """
 
     folded_edges, projected_pairs, invalidated_pairs = find_parallel_aware_bridges(multigraph)
@@ -265,41 +311,38 @@ def find_unwrapped_bridges(
         comp_wraps[cid] = wraps
         cid += 1
 
-    bridge_edges = list(folded_edges)
+    bridge_edges: List[Tuple[int, int, object, dict]] = []
     for iu, iv, k, s_uv, attrs in edges:
-        if k in folded_keys or not comp_wraps[comp_id[iu]]:
+        if k in folded_keys:
+            if not comp_wraps[comp_id[iu]]:
+                bridge_edges.append((iu, iv, k, attrs))
+                continue
+            _, basis_u = _component_cycle_lattice(adj, iu, k)
+            if not basis_u:
+                bridge_edges.append((iu, iv, k, attrs))
+                continue
+            _, basis_v = _component_cycle_lattice(adj, iv, k)
+            if not basis_v:
+                bridge_edges.append((iu, iv, k, attrs))
+            continue
+
+        if not comp_wraps[comp_id[iu]]:
             continue
         lo, hi = canonical_bond(iu, iv)
         s_can = s_uv if iu <= iv else (-s_uv[0], -s_uv[1], -s_uv[2])
         if pair_shifts[(lo, hi, s_can)] >= 2:
             continue
 
-        pos = {iu: (0, 0, 0)}
-        q = deque([iu])
-        tree_edges = set()
-        cycle_vecs: List[Tuple[int, int, int]] = []
-        while q:
-            cur = q.popleft()
-            cx, cy, cz = pos[cur]
-            for nxt, nk, (sx, sy, sz) in adj[cur]:
-                if nk == k:
-                    continue
-                if nxt not in pos:
-                    pos[nxt] = (cx + sx, cy + sy, cz + sz)
-                    tree_edges.add(nk)
-                    q.append(nxt)
-                elif nk not in tree_edges:
-                    nx_, ny_, nz_ = pos[nxt]
-                    dv = (cx + sx - nx_, cy + sy - ny_, cz + sz - nz_)
-                    if dv != (0, 0, 0):
-                        cycle_vecs.append(dv)
-        if iv not in pos:
-            bridge_edges.append((iu, iv, k, attrs))
-        else:
-            basis = _hermite_normal_form_z3(cycle_vecs)
-            target = (s_uv[0] - pos[iv][0], s_uv[1] - pos[iv][1], s_uv[2] - pos[iv][2])
-            if not _in_lattice(basis, target):
+        pos_u, basis_u = _component_cycle_lattice(adj, iu, k)
+        if iv not in pos_u:
+            if not basis_u:
                 bridge_edges.append((iu, iv, k, attrs))
+            else:
+                _, basis_v = _component_cycle_lattice(adj, iv, k)
+                if not basis_v:
+                    bridge_edges.append((iu, iv, k, attrs))
+        elif not basis_u and pos_u[iv] != s_uv:
+            bridge_edges.append((iu, iv, k, attrs))
 
     return bridge_edges, projected_pairs, invalidated_pairs
 
