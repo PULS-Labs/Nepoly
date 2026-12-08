@@ -257,6 +257,41 @@ def test_unwrapped_bridges_and_lifted_wic_rescue() -> None:
     assert direct_wics[0].contour_bonds == 40
 
 
+def test_unwrapped_bridges_single_lifted_edge_and_parallel_segments() -> None:
+    # 1) Regression: U-V with three parallel edges of shifts -1, 0, +1.
+    #    Removing only U0-V0 leaves U0 --(e_-1)--> V(-1) --(e_0@-1)--> U(-1) --(e_+1)--> V0,
+    #    so none of the three edges is a single-lifted-edge bridge.
+    g3 = nx.MultiGraph()
+    g3.add_edge(0, 1, key="em", strand_length_bonds=10)
+    g3.add_edge(0, 1, key="e0", strand_length_bonds=10)
+    g3.add_edge(0, 1, key="ep", strand_length_bonds=10)
+    shifts3 = {"em": (-1, 0, 0), "e0": (0, 0, 0), "ep": (1, 0, 0)}
+    res3 = analyze_bridges(g3, shifts=shifts3)
+    assert res3.n_bridge_edges == 0
+
+    # 2) Regression: Two parallel lifted bridge edges (shifts 0 and +1, weights 10 and 18)
+    #    must not collapse into a single simple-graph edge of length 18.
+    g2 = nx.MultiGraph()
+    g2.add_edge(0, 1, key="e0", strand_length_bonds=10)
+    g2.add_edge(0, 1, key="e1", strand_length_bonds=18)
+    shifts2 = {"e0": (0, 0, 0), "e1": (1, 0, 0)}
+    res2 = analyze_bridges(g2, shifts=shifts2)
+    assert res2.n_bridge_edges == 2
+    assert sorted(res2.segment_lengths_bonds) == [10, 18]
+
+    # 3) Attached degree-3 junction (node 1 connects to node 2): the two parallel lifted
+    #    bridge edges (0-1 with shifts 0 and +1) chain through degree-2 node 0 into a
+    #    single segment of length 10 + 18 = 28, plus the 1-2 segment of length 12.
+    g2_branch = nx.MultiGraph()
+    g2_branch.add_edge(0, 1, key="e0", strand_length_bonds=10)
+    g2_branch.add_edge(0, 1, key="e1", strand_length_bonds=18)
+    g2_branch.add_edge(1, 2, key="e2", strand_length_bonds=12)
+    shifts2b = {"e0": (0, 0, 0), "e1": (1, 0, 0), "e2": (0, 0, 0)}
+    res2b = analyze_bridges(g2_branch, shifts=shifts2b)
+    assert res2b.n_bridge_edges == 3
+    assert sorted(res2b.segment_lengths_bonds) == [12, 28]
+
+
 def test_end_to_end_toy_network_and_cli(tmp_path: Path) -> None:
     out_dir = tmp_path / "toy_out"
     rc = cli_main(
