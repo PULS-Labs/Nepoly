@@ -1,6 +1,6 @@
 # NePoly
 
-**NePoly** (*Network Representation of Polymers*) is a Python package for constructing block-reduced, undirected weighted multigraphs from atomistic polymer network snapshots (LAMMPS `atom_style full`) and quantifying bridge strands, chordless cycles, weighted isometric cycles (WICs), periodic zero-winding loops, and network-assembly stage boundaries.
+**NePoly** (*Network Representation of Polymers*) is a Python package for constructing block-reduced, undirected weighted multigraphs from atomistic polymer network snapshots and quantifying bridge strands, chordless cycles, weighted isometric cycles (WICs), periodic zero-winding loops, and network-assembly stage boundaries.
 
 This repository accompanies the manuscript:
 
@@ -12,7 +12,7 @@ This repository accompanies the manuscript:
 
 1. **Block-Reduced Multigraph Construction (`nepoly.graph`, `nepoly.blocks`)**
    - Parses LAMMPS `atom_style full` snapshots (atoms, covalent bonds, orthorhombic box bounds, optional image flags).
-   - Indexes uncured monomer building blocks (e.g., DGEBA and DDS) into a portable JSON block library (with opt-in support for trusted legacy `.pkl` archives).
+   - Indexes uncured monomer building blocks (e.g., DGEBA and DDS) into a portable JSON block library 
    - Contracts monomer interiors between portal atoms and traverses super-node-to-super-node (N–N) backbone segments, enforcing strict physical-segment invariants (simple atom path, simple bond path, no repeated blocks, no internal super nodes, covalent bonds only, no duplicate routes).
    - Retains distinct physical segments between the same super-node pair as parallel super edges in an undirected weighted `networkx.MultiGraph`, weighted by atomistic backbone-bond contour length (`strand_length_bonds`).
 
@@ -22,7 +22,7 @@ This repository accompanies the manuscript:
    - Integrates $\langle L_{\mathrm{BS}} \rangle(\chi)$ over cure to compute **cumulative bridge-strand exposure** ($S_{\mathrm{bridge}}^{\chi_{\mathrm{f}}}$, $S_{\mathrm{bridge}}^{\chi_{\mathrm{perc}}}$).
 
 3. **Chordless Cycles, Weighted Isometric Cycles & Zero-Winding Filtering (`nepoly.cycles`)**
-   - Extracts all zero-winding **weighted isometric cycles (WICs)** (including order-2 parallel rings) directly from lifted shortest-path trees (`extract_weighted_isometric_cycles`, default `max_junctions=44`, `max_half_distance=340`).
+   - Extracts all **weighted isometric cycles (WICs)** (including order-2 parallel rings) directly from shortest-path trees (`extract_weighted_isometric_cycles`, default `max_junctions=44`, `max_half_distance=340`).
    - Enumerates chordless (induced) cycles up to a configurable super-node bound (`max_junctions`, default `44`) and expands parallel super edges.
    - Computes exact integer periodic winding vectors `(tx, ty, tz)` along ordered atomistic bond paths using minimum-image displacements, separating real-space (`(0, 0, 0)`) from periodic-wrapping cycles.
    - Computes atomistic backbone-bond reuse and super-edge multiplicity across retained cycles.
@@ -104,9 +104,8 @@ print(len(wics))
 
 - **Edge weight definition:** All shortest-path distances, bridge-strand lengths ($\langle L_{\mathrm{BS}} \rangle$), and loop contour lengths ($L_L$) in NePoly are weighted strictly by **atomistic backbone-bond count** (`strand_length_bonds`), not raw Euclidean Cartesian distances.
 - **Periodic boundary conditions:** Periodic covalent bonds are preserved as topological adjacencies in the multigraph. Periodic winding vectors are computed by walking each segment's ordered atomistic bond path under minimum-image convention in an **orthorhombic** simulation box (triclinic cells are rejected by default). A cycle that crosses a box face and returns has net winding `(0, 0, 0)` and is retained; only cycles with nonzero net translation are excluded by the zero-winding filter.
-- **Unwrapped bridges & lifted WIC isometry:** Consistent with Appendix A of the manuscript, real-space bridge super edges are identified on the periodic-unwrapped infinite network via $\mathbb{Z}^3$ cycle-lattice reduction, and WIC shortest-path checks are evaluated on the periodic-lifted multigraph so periodic-image shortcuts cannot falsely eliminate real-space loops.
-- **3D Percolation:** Global 3D percolation thresholds reported in the manuscript are computed separately following Livraghi et al. (*J. Chem. Theory Comput.* 2021, 17, 6449–6457) and the PULS Group Percolation Analyzer, and are archived in the accompanying Zenodo figure-reproduction deposit.
-
+- **Unwrapped bridges & lifted WIC isometry:** Consistent with Appendix A of the manuscript, real-space bridge super edges are identified on the periodic-unwrapped infinite network via $\mathbb{Z}^3$ cycle-lattice reduction, and WIC shortest-path checks are evaluated on the periodic multigraph so periodic-image shortcuts cannot falsely eliminate real-space loops.
+- **3D Percolation:** Global 3D percolation thresholds reported in the manuscript are computed separately following Livraghi et al. (*J. Chem. Theory Comput.* 2021, 17, 6449–6457) and the PULS Group Percolation Analyzer
 ---
 
 ## License & Citation
