@@ -105,7 +105,7 @@ print(len(wics))
 - **Edge weight definition:** All shortest-path distances, bridge-strand lengths ($\langle L_{\mathrm{BS}} \rangle$), and loop contour lengths ($L_L$) in NePoly are weighted strictly by **atomistic backbone-bond count** (`strand_length_bonds`), not raw Euclidean Cartesian distances.
 - **Periodic boundary conditions:** Periodic covalent bonds are preserved as topological adjacencies in the multigraph. Periodic winding vectors are computed by walking each segment's ordered atomistic bond path under minimum-image convention in an **orthorhombic** simulation box (triclinic cells are rejected by default). A cycle that crosses a box face and returns has net winding `(0, 0, 0)` and is retained; only cycles with nonzero net translation are excluded by the zero-winding filter.
 - **Unwrapped bridges & lifted WIC isometry:** Consistent with Appendix A of the manuscript, real-space bridge super edges are identified on the periodic-unwrapped infinite network via $\mathbb{Z}^3$ cycle-lattice reduction, and WIC shortest-path checks are evaluated on the periodic multigraph so periodic-image shortcuts cannot falsely eliminate real-space loops.
-- **3D Percolation:** Global 3D percolation thresholds reported in the manuscript are computed separately following Livraghi et al. (*J. Chem. Theory Comput.* 2021, 17, 6449–6457) and the PULS Group Percolation Analyzer
+- **3D Percolation:** Global 3D percolation thresholds reported in the manuscript are computed separately following Livraghi et al. (*J. Chem. Theory Comput.* 2021, 17, 6449–6457) and the PULS Group Percolation Analyzer.
 ---
 
 ## License & Citation
